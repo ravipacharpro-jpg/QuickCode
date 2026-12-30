@@ -14,13 +14,15 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"quickcode-agentd/pkg/agents"
+	"quickcode-agentd/pkg/agyhub"
 	"quickcode-agentd/pkg/bootstrap"
-	"quickcode-agentd/pkg/channels"
+	"quickcode-agentd/pkg/installers"
 	"quickcode-agentd/pkg/mcp"
 )
 
@@ -29,7 +31,9 @@ const tokenEnvVar = "QUICKCODE_AGENTD_TOKEN"
 type options struct {
 	bind         string
 	port         string
+	homeDir      string
 	rootDir      string
+	workspace    string
 	manifestPath string
 	agyBin       string
 	openCodeBin  string
@@ -48,9 +52,27 @@ func main() {
 	if err != nil {
 		os.Exit(1)
 	}
+	home := agents.ResolveHomeDir(opts.homeDir)
+	ws := opts.workspace
+	if strings.TrimSpace(ws) == "" {
+		ws = filepath.Join(home, "workspace")
+	}
 
-	reg := agents.NewDefaultRegistry(opts.agyBin, opts.openCodeBin, opts.claudeBin, opts.codexBin, opts.dshBin)
-	ch := channels.NewBridge()
+	ln, err := net.Listen("tcp", net.JoinHostPort(opts.bind, opts.port))
+	if err != nil {
+		os.Exit(1)
+	}
+	listenPort := ln.Addr().(*net.TCPAddr).Port
+
+	reg := agents.NewDefaultRegistry(home, opts.agyBin, opts.openCodeBin, opts.claudeBin, opts.codexBin, opts.dshBin)
+	hub := agyhub.NewSupervisor(home, ws, listenPort, token)
+	_ = hub.WriteMCPConfigs()
+	inst := installers.NewManager(home, func(kind agents.Kind) {
+		if kind == agents.KindAntigravity {
+			_ = hub.WriteMCPConfigs()
+		}
+	})
+
 	var manifest *bootstrap.Manifest
 	if opts.manifestPath != "" {
 		if m, err := bootstrap.LoadManifest(opts.manifestPath); err == nil {
@@ -60,13 +82,8 @@ func main() {
 		}
 	}
 
-	ln, err := net.Listen("tcp", net.JoinHostPort(opts.bind, opts.port))
-	if err != nil {
-		os.Exit(1)
-	}
-
 	srv := &http.Server{
-		Handler:           newHandler(token, reg, ch, manifest, opts.rootDir, nil),
+		Handler:           newHandler(token, reg, inst, hub, manifest, opts.rootDir),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -78,27 +95,46 @@ func main() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
+		hub.Stop()
 		reg.StopAll()
 	}()
 
-	fmt.Printf("READY port=%d\n", ln.Addr().(*net.TCPAddr).Port)
+	// If agy is already installed and logged in, warm the hub automatically in background.
+	go func() {
+		if loggedIn, _, _ := hub.CheckAuth(context.Background()); loggedIn {
+			_ = hub.Start(context.Background())
+		}
+	}()
+
+	fmt.Printf("READY port=%d\n", listenPort)
 	_ = os.Stdout.Sync()
 
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		hub.Stop()
 		reg.StopAll()
 		os.Exit(1)
 	}
 }
 
-func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, manifest *bootstrap.Manifest, rootDir string, dispatch mcp.BridgeDispatch) http.Handler {
-	mcpSrv := mcp.NewServer(reg, ch, manifest, rootDir, dispatch)
+func newHandler(token string, reg *agents.Registry, inst *installers.Manager, hub *agyhub.Supervisor, manifest *bootstrap.Manifest, rootDir string) http.Handler {
+	mcpSrv := mcp.NewServer(reg, manifest, rootDir)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "agents": reg.SupportedKinds()})
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":     true,
+			"agents": reg.SupportedKinds(),
+		})
 	})
 	mux.Handle("/mcp", mcpSrv)
+
 	mux.HandleFunc("/api/agents", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"agents": reg.SupportedKinds(), "tasks": reg.List()})
+		probe := r.URL.Query().Get("probe") == "1"
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"agents":  reg.SupportedKinds(),
+			"catalog": reg.Catalog(probe),
+			"tasks":   reg.List(),
+			"jobs":    inst.Jobs(),
+		})
 	})
 	mux.HandleFunc("/api/agents/delegate", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -126,19 +162,115 @@ func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, manifes
 		}
 		writeJSON(w, http.StatusAccepted, t)
 	})
-	mux.HandleFunc("/api/channels/config", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			writeJSON(w, http.StatusOK, ch.Status())
+	mux.HandleFunc("/api/agents/tasks/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		var cfg channels.Config
-		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+		var body struct {
+			TaskID string `json:"task_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		ch.Configure(cfg)
-		writeJSON(w, http.StatusOK, ch.Status())
+		writeJSON(w, http.StatusOK, map[string]bool{"stopped": reg.Stop(body.TaskID)})
 	})
+	mux.HandleFunc("/api/agents/install", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"jobs": inst.Jobs()})
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Agent string `json:"agent"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		kind, ok := agents.ValidKind(body.Agent)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported agent"})
+			return
+		}
+		snap, err := inst.StartInstall(kind)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, snap)
+	})
+
+	// Google OAuth + agy --hub lifecycle routes for Live Voice
+	mux.HandleFunc("/api/agy/hub/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, hub.Status(r.Context()))
+	})
+	mux.HandleFunc("/api/agy/hub/start", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := hub.Start(r.Context()); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error(), "status": hub.Status(r.Context())})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "status": hub.Status(r.Context())})
+	})
+	mux.HandleFunc("/api/agy/hub/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		hub.Stop()
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	})
+	mux.HandleFunc("/api/agy/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, hub.LoginStatus())
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		snap, err := hub.StartLogin()
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+	})
+	mux.HandleFunc("/api/agy/auth/complete", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Input string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := hub.SubmitLoginCode(body.Input); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, hub.LoginStatus())
+	})
+	mux.HandleFunc("/api/agy/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		hub.Logout()
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
 	return withAuth(token, mux)
 }
 
@@ -146,7 +278,9 @@ func parseFlags() options {
 	var opts options
 	flag.StringVar(&opts.bind, "bind", "127.0.0.1", "loopback bind")
 	flag.StringVar(&opts.port, "port", "0", "listen port")
-	flag.StringVar(&opts.rootDir, "root", "/data/quickcode", "runtime root")
+	flag.StringVar(&opts.homeDir, "home", "", "guest home directory")
+	flag.StringVar(&opts.rootDir, "root", "/", "runtime root")
+	flag.StringVar(&opts.workspace, "workspace", "", "default workspace directory")
 	flag.StringVar(&opts.manifestPath, "manifest", "", "runtime manifest path")
 	flag.StringVar(&opts.agyBin, "agy-bin", "", "agy path")
 	flag.StringVar(&opts.openCodeBin, "opencode-bin", "", "opencode path")

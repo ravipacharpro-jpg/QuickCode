@@ -7,15 +7,28 @@ android {
     namespace = "dev.quickcode.mobile"
     compileSdk = 37
     compileSdkMinor = 1
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "dev.quickcode.mobile"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0-alpha.1"
+        versionCode = 2
+        versionName = "1.0.0-phase1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk.abiFilters += "arm64-v8a"
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     buildTypes {
@@ -50,6 +63,9 @@ android {
             "/META-INF/NOTICE*",
             "/META-INF/versions/9/module-info.class",
         )
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 }
 
@@ -73,6 +89,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
 
+    implementation("org.apache.commons:commons-compress:1.27.1")
+    implementation("org.tukaani:xz:1.10")
     implementation("io.ktor:ktor-client-okhttp:3.6.3")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
@@ -80,4 +98,5 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

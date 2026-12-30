@@ -1,94 +1,117 @@
 package dev.quickcode.mobile.domain
 
 enum class QuickCodeTab(val label: String) {
-    HUB("Hub"),
-    AGENTS("Agents"),
-    PHONE("Phone"),
-    STUDIO("Studio"),
+    VOICE("Voice Hub"),
+    AGENTS("Agents & Runtime"),
 }
 
 enum class AgentKind(val id: String, val title: String, val subtitle: String) {
-    ANTIGRAVITY("antigravity", "Antigravity", "Google OAuth + Zero-API Live Voice Hub"),
+    ANTIGRAVITY("antigravity", "Antigravity (agy)", "Google OAuth + jetski-voice-proto Live Hub"),
     OPENCODE("opencode", "OpenCode", "200+ providers, Ollama & local models"),
-    CLAUDE("claude", "Claude Code", "Anthropic stream-json coding sessions"),
-    CODEX("codex", "Codex", "OpenAI app-server & /review mode"),
-    DSH("dsh", "DeepSeek Harness", "24 providers & custom endpoints"),
-}
-
-enum class VoiceMode(val label: String) {
-    GEMINI_HUB("Gemini Hub (No API)"),
-    ON_DEVICE("Device Voice (Instant)"),
+    CLAUDE("claude", "Claude Code", "Anthropic coding CLI"),
+    CODEX("codex", "Codex", "OpenAI Codex autonomous CLI"),
+    DSH("dsh", "DeepSeek Harness", "Node 26 + pnpm @deepseek-ai/dsh"),
 }
 
 enum class VoicePhase { IDLE, CONNECTING, LISTENING, THINKING, SPEAKING, INTERRUPTED }
 
-enum class AutomationLayer { INTERNAL, ACCESSIBILITY_UI, VIRTUAL_SCREEN }
+enum class AudioOutputRoute(val label: String) {
+    SPEAKER("Speaker"),
+    EARPIECE("Earpiece"),
+    BLUETOOTH("Bluetooth"),
+}
 
-data class ActivityCard(
+enum class BootstrapPhase {
+    CHECKING,
+    DOWNLOADING,
+    EXTRACTING,
+    CONFIGURING,
+    STARTING_DAEMON,
+    READY,
+    FAILED,
+}
+
+data class RuntimeStatusUi(
+    val phase: BootstrapPhase = BootstrapPhase.CHECKING,
+    val message: String = "Inspecting Ubuntu PRoot environment…",
+    val progress: Float = 0f,
+    val releaseName: String = "",
+    val agentdPort: Int = 0,
+    val agentdTokenHint: String = "",
+    val error: String = "",
+)
+
+data class AgyHubUiState(
+    val installed: Boolean = false,
+    val running: Boolean = false,
+    val hubPort: Int = 1235,
+    val csrfToken: String = "",
+    val voiceReady: Boolean = false,
+    val voiceState: String = "stopped",
+    val loggedIn: Boolean = false,
+    val email: String = "",
+    val loginState: String = "idle",
+    val loginUrl: String = "",
+    val loginError: String = "",
+    val lastError: String = "",
+)
+
+data class AgentCatalogItem(
+    val kind: AgentKind,
+    val installed: Boolean = false,
+    val binaryPath: String = "",
+    val version: String = "",
+    val installing: Boolean = false,
+    val installStage: String = "",
+    val installLog: String = "",
+)
+
+data class DelegatedTaskUi(
     val id: String,
-    val title: String,
-    val routeLabel: String,
-    val detail: String,
+    val agent: AgentKind,
+    val prompt: String,
     val status: String,
-    val elapsedMs: Long = 0L,
-    val expanded: Boolean = false,
+    val output: String = "",
+    val error: String = "",
 )
 
-data class SetupItem(
-    val id: String,
+data class McpToolUi(
     val name: String,
-    val installed: Boolean,
-    val required: Boolean,
-)
-
-data class ChannelConfig(
-    val telegramBotToken: String = "",
-    val telegramChatId: String = "",
-    val webhookUrl: String = "",
-    val lastResult: String = "",
+    val description: String,
 )
 
 data class QuickCodeSnapshot(
-    val tab: QuickCodeTab = QuickCodeTab.HUB,
+    val tab: QuickCodeTab = QuickCodeTab.VOICE,
     val selectedAgent: AgentKind = AgentKind.ANTIGRAVITY,
-    val voiceMode: VoiceMode = VoiceMode.ON_DEVICE,
+    val runtime: RuntimeStatusUi = RuntimeStatusUi(),
+    val agyHub: AgyHubUiState = AgyHubUiState(),
     val voicePhase: VoicePhase = VoicePhase.IDLE,
-    val hubUrl: String = "http://127.0.0.1:1235",
-    val agentdUrl: String = "http://127.0.0.1:7777",
-    val liveTranscript: String = "",
-    val activityFeed: List<ActivityCard> = emptyList(),
-    val setupItems: List<SetupItem> = emptyList(),
-    val setupProgressText: String = "Tap Auto-Check to inspect environment",
-    val accessibilityConnected: Boolean = false,
-    val overlayBubbleEnabled: Boolean = true,
-    val virtualScreenActive: Boolean = false,
-    val installedAppsCount: Int = 0,
-    val lastScreenTree: String = "",
-    val channelConfig: ChannelConfig = ChannelConfig(),
-    val workspaceFiles: List<String> = emptyList(),
-    val shellOutput: String = "QuickCode local shell ready.",
-    val browserUrl: String = "https://example.com",
-    val browserResult: String = "",
+    val voiceStatusText: String = "Ready",
+    val audioRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
+    val voiceMuted: Boolean = false,
+    val userTranscript: String = "",
+    val agentTranscript: String = "",
+    val catalog: List<AgentCatalogItem> = AgentKind.entries.map { AgentCatalogItem(kind = it) },
+    val tasks: List<DelegatedTaskUi> = emptyList(),
+    val mcpTools: List<McpToolUi> = emptyList(),
 )
 
 sealed interface QuickCodeIntent {
     data class SelectTab(val tab: QuickCodeTab) : QuickCodeIntent
     data class SelectAgent(val agent: AgentKind) : QuickCodeIntent
-    data class SelectVoiceMode(val mode: VoiceMode) : QuickCodeIntent
-    data class UpdateEndpoints(val hubUrl: String, val agentdUrl: String) : QuickCodeIntent
-    data object ToggleVoice : QuickCodeIntent
+    data object RetryBootstrap : QuickCodeIntent
+    data object StartAgyInstall : QuickCodeIntent
+    data class InstallAgent(val agent: AgentKind) : QuickCodeIntent
+    data object StartGoogleLogin : QuickCodeIntent
+    data class SubmitGoogleAuthInput(val input: String) : QuickCodeIntent
+    data object LogoutGoogle : QuickCodeIntent
+    data object StartAgyHub : QuickCodeIntent
+    data object StopAgyHub : QuickCodeIntent
+    data object ToggleVoiceCall : QuickCodeIntent
+    data object ToggleVoiceMute : QuickCodeIntent
     data object BargeInVoice : QuickCodeIntent
-    data class SubmitCommand(val text: String) : QuickCodeIntent
-    data class ToggleCardExpanded(val id: String) : QuickCodeIntent
-    data object RunAutoBootstrap : QuickCodeIntent
-    data object RefreshPhoneState : QuickCodeIntent
-    data class LaunchAppByQuery(val query: String) : QuickCodeIntent
-    data class ToggleVirtualScreen(val enabled: Boolean) : QuickCodeIntent
-    data class ToggleOverlayBubble(val enabled: Boolean) : QuickCodeIntent
-    data class UpdateChannelConfig(val cfg: ChannelConfig) : QuickCodeIntent
-    data class TestChannelAlert(val message: String) : QuickCodeIntent
-    data class RunShellCommand(val command: String) : QuickCodeIntent
-    data class CreateWorkspaceNote(val fileName: String, val content: String) : QuickCodeIntent
-    data class UpdateBrowserUrl(val url: String) : QuickCodeIntent
-    data class RecordBrowserEval(val output: String) : QuickCodeIntent
+    data class SelectAudioRoute(val route: AudioOutputRoute) : QuickCodeIntent
+    data class SendVoiceOrAgentPrompt(val prompt: String) : QuickCodeIntent
+    data class StopTask(val taskId: String) : QuickCodeIntent
+    data object RefreshAll : QuickCodeIntent
 }

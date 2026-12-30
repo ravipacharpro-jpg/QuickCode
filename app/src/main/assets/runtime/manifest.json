@@ -1,54 +1,101 @@
 {
   "schema": 1,
   "arch": "arm64-v8a",
+  "prootVersion": "5.1.107.92",
+  "rootfs": {
+    "id": "ubuntu-24.04.5-base-arm64",
+    "base": "Ubuntu 24.04.5 LTS",
+    "arch": "arm64-v8a",
+    "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+    "sha256": "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2",
+    "entries": 3413,
+    "minimumFreeBytes": 1610612736
+  },
+  "artifacts": {
+    "nodejs-arm64": {
+      "version": "26.13.0",
+      "url": "https://nodejs.org/dist/v26.13.0/node-v26.13.0-linux-arm64.tar.xz",
+      "bytes": 33049732,
+      "sha256": "406fe3fbde1c054adff8b297c16fdb5af6659db327c1ac8acd46b56ef1af9a92"
+    }
+  },
   "components": [
     {
-      "id": "quickcode-agentd",
-      "display_name": "QuickCode Supervisor & Universal MCP",
-      "version": "0.2.0",
+      "id": "ubuntu-rootfs",
+      "display_name": "Ubuntu 24.04.5 PRoot Rootfs",
+      "version": "24.04.5",
       "arch": "arm64-v8a",
-      "marker_file": "bin/quickcode-agentd",
-      "required": true
+      "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-arm64.tar.gz",
+      "sha256": "a91d5a93010193712d346d761372b7c9db6dfcf093893161c64ca107f05914f2",
+      "size_bytes": 35000000,
+      "required": true,
+      "marker_file": ".quickcode-rootfs.json"
     },
     {
-      "id": "agy-cli",
-      "display_name": "Antigravity CLI & Zero-API Voice Hub",
+      "id": "quickcode-agentd",
+      "display_name": "QuickCode Go Supervisor & Universal MCP",
+      "version": "1.0.0",
+      "arch": "arm64-v8a",
+      "url": "asset://runtime/quickcode-agentd",
+      "sha256": "bundled",
+      "size_bytes": 8500000,
+      "required": true,
+      "marker_file": "usr/local/bin/quickcode-agentd"
+    },
+    {
+      "id": "antigravity",
+      "display_name": "Antigravity CLI (agy) & Voice Hub",
       "version": "latest",
       "arch": "arm64-v8a",
-      "marker_file": "bin/agy",
-      "required": true
+      "url": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_arm64.json",
+      "sha256": "manifest-sha512",
+      "size_bytes": 120000000,
+      "required": true,
+      "marker_file": "root/.local/bin/agy"
     },
     {
-      "id": "opencode-cli",
+      "id": "opencode",
       "display_name": "OpenCode CLI",
       "version": "latest",
       "arch": "arm64-v8a",
-      "marker_file": "bin/opencode",
-      "required": true
+      "url": "https://opencode.ai/update/api/latest/cli/npm",
+      "sha256": "registry-sha512",
+      "size_bytes": 260000000,
+      "required": false,
+      "marker_file": "root/.local/bin/opencode"
     },
     {
-      "id": "claude-cli",
+      "id": "claude",
       "display_name": "Claude Code CLI",
       "version": "latest",
       "arch": "arm64-v8a",
-      "marker_file": "bin/claude",
-      "required": false
+      "url": "https://downloads.claude.ai/claude-code-releases/latest",
+      "sha256": "manifest-sha256",
+      "size_bytes": 250000000,
+      "required": false,
+      "marker_file": "root/.local/bin/claude"
     },
     {
-      "id": "codex-cli",
+      "id": "codex",
       "display_name": "OpenAI Codex CLI",
       "version": "latest",
       "arch": "arm64-v8a",
-      "marker_file": "bin/codex",
-      "required": false
+      "url": "https://api.github.com/repos/openai/codex/releases/latest",
+      "sha256": "release-sha256",
+      "size_bytes": 280000000,
+      "required": false,
+      "marker_file": "root/.local/bin/codex"
     },
     {
-      "id": "dsh-cli",
-      "display_name": "DeepSeek Harness CLI",
-      "version": "latest",
+      "id": "dsh",
+      "display_name": "DeepSeek Harness (dsh)",
+      "version": "0.2.2-rc.5",
       "arch": "arm64-v8a",
-      "marker_file": "bin/dsh",
-      "required": false
+      "url": "https://registry.npmjs.org/@deepseek-ai/dsh",
+      "sha256": "406fe3fbde1c054adff8b297c16fdb5af6659db327c1ac8acd46b56ef1af9a92",
+      "size_bytes": 700000000,
+      "required": false,
+      "marker_file": "root/.local/bin/dsh"
     }
   ]
 }

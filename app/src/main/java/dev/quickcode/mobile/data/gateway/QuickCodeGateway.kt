@@ -1,270 +1,457 @@
 package dev.quickcode.mobile.data.gateway
 
-import dev.quickcode.mobile.data.phone.PhoneEngine
-import dev.quickcode.mobile.data.phone.QuickCodeAccessibilityService
-import dev.quickcode.mobile.data.studio.WorkspaceShellEngine
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Log
+import dev.quickcode.mobile.data.runtime.AgentdEndpoint
+import dev.quickcode.mobile.data.runtime.AgentdSupervisor
+import dev.quickcode.mobile.data.runtime.BootstrapState
+import dev.quickcode.mobile.data.runtime.RuntimeBootstrapInstaller
 import dev.quickcode.mobile.data.voice.QuickCodeVoiceEngine
-import dev.quickcode.mobile.domain.ActivityCard
+import dev.quickcode.mobile.data.voice.VoiceCallCallbacks
+import dev.quickcode.mobile.domain.AgentCatalogItem
 import dev.quickcode.mobile.domain.AgentKind
+import dev.quickcode.mobile.domain.AgyHubUiState
+import dev.quickcode.mobile.domain.BootstrapPhase
+import dev.quickcode.mobile.domain.DelegatedTaskUi
+import dev.quickcode.mobile.domain.McpToolUi
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
+import dev.quickcode.mobile.domain.RuntimeStatusUi
 import dev.quickcode.mobile.domain.VoicePhase
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.request.header
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.bodyAsText
-import io.ktor.http.ContentType
-import io.ktor.http.contentType
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * QuickCode's Intent-Routed Unified Gateway:
- * Picks the fastest execution layer automatically instead of bloated tool lists:
- *  - "open <app>" -> Internal PackageManager Intent (0ms, no screenshot)
- *  - "screen" / "tap #n" -> AccessibilityService Find->Act->Prove
- *  - "sh <cmd>" -> Local Workspace Shell
- *  - everything else -> Delegates via Universal MCP (/mcp) to the chosen Agent
+ * Phase-1 Orchestrator wiring:
+ * - Zero-manual PRoot Ubuntu 24.04.5 bootstrap (RuntimeBootstrapInstaller)
+ * - Persistent quickcode-agentd supervisor with random Bearer token (AgentdSupervisor)
+ * - Real CLI installers & Google OAuth + agy --hub lifecycle via agentd HTTP + /mcp SSE/JSON-RPC
+ * - Binary Voice.proto full-duplex Live Voice (QuickCodeVoiceEngine)
  */
-class QuickCodeGateway(
-    private val voice: QuickCodeVoiceEngine,
-    private val phone: PhoneEngine,
-    private val studio: WorkspaceShellEngine,
+internal class QuickCodeGateway(
+    context: Context,
+    private val installer: RuntimeBootstrapInstaller = RuntimeBootstrapInstaller(context),
+    private val voice: QuickCodeVoiceEngine = QuickCodeVoiceEngine(context),
 ) {
+    private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http by lazy { HttpClient(OkHttp) }
+    private val supervisor = AgentdSupervisor(installer, scope)
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
 
-    private val _snapshot = MutableStateFlow(
-        QuickCodeSnapshot(
-            setupItems = studio.inspectManifest(),
-            workspaceFiles = studio.listFiles(),
-            installedAppsCount = phone.listLaunchableApps().size,
-            accessibilityConnected = phone.isAccessibilityConnected(),
-        ),
-    )
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+    private val autoProvisionedAgy = AtomicBoolean(false)
+
+    @Volatile private var endpoint: AgentdEndpoint? = null
+
+    private val _snapshot = MutableStateFlow(QuickCodeSnapshot())
     val snapshot: StateFlow<QuickCodeSnapshot> = _snapshot.asStateFlow()
 
     init {
-        voice.initTts()
+        startBootstrapFlow()
+        scope.launch { pollDaemonLoop() }
     }
 
     fun dispatch(intent: QuickCodeIntent) {
         when (intent) {
             is QuickCodeIntent.SelectTab -> _snapshot.update { it.copy(tab = intent.tab) }
             is QuickCodeIntent.SelectAgent -> _snapshot.update { it.copy(selectedAgent = intent.agent) }
-            is QuickCodeIntent.SelectVoiceMode -> _snapshot.update { it.copy(voiceMode = intent.mode) }
-            is QuickCodeIntent.UpdateEndpoints -> _snapshot.update {
-                it.copy(hubUrl = intent.hubUrl.trim(), agentdUrl = intent.agentdUrl.trim())
+            is QuickCodeIntent.RetryBootstrap -> startBootstrapFlow()
+            is QuickCodeIntent.StartAgyInstall -> scope.launch { requestInstall(AgentKind.ANTIGRAVITY) }
+            is QuickCodeIntent.InstallAgent -> scope.launch { requestInstall(intent.agent) }
+            is QuickCodeIntent.StartGoogleLogin -> scope.launch { startGoogleOAuth() }
+            is QuickCodeIntent.SubmitGoogleAuthInput -> scope.launch { submitGoogleAuthCode(intent.input) }
+            is QuickCodeIntent.LogoutGoogle -> scope.launch { logoutGoogle() }
+            is QuickCodeIntent.StartAgyHub -> scope.launch { postDaemon("/api/agy/hub/start", "{}"); refreshDaemonState(probeVersions = true) }
+            is QuickCodeIntent.StopAgyHub -> scope.launch {
+                voice.stopCall()
+                postDaemon("/api/agy/hub/stop", "{}")
+                refreshDaemonState(probeVersions = true)
             }
-            is QuickCodeIntent.ToggleVoice -> toggleVoice()
+            is QuickCodeIntent.ToggleVoiceCall -> scope.launch { toggleVoiceCall() }
+            is QuickCodeIntent.ToggleVoiceMute -> {
+                val next = !_snapshot.value.voiceMuted
+                voice.setMuted(next)
+                _snapshot.update { it.copy(voiceMuted = next) }
+            }
             is QuickCodeIntent.BargeInVoice -> {
                 voice.bargeIn()
-                _snapshot.update { it.copy(voicePhase = VoicePhase.INTERRUPTED) }
-                addCard("Voice Barge-In", "Voice Engine", "Audio stopped cleanly in <20 ms", "Done")
+                _snapshot.update { it.copy(voicePhase = VoicePhase.INTERRUPTED, voiceStatusText = "Interrupted (<20 ms flush)") }
             }
-            is QuickCodeIntent.SubmitCommand -> scope.launch { routeCommand(intent.text) }
-            is QuickCodeIntent.ToggleCardExpanded -> _snapshot.update { snap ->
-                snap.copy(activityFeed = snap.activityFeed.map { if (it.id == intent.id) it.copy(expanded = !it.expanded) else it })
+            is QuickCodeIntent.SelectAudioRoute -> {
+                voice.selectOutputRoute(intent.route)
+                _snapshot.update { it.copy(audioRoute = intent.route) }
             }
-            is QuickCodeIntent.RunAutoBootstrap -> runBootstrapCheck()
-            is QuickCodeIntent.RefreshPhoneState -> refreshPhone()
-            is QuickCodeIntent.LaunchAppByQuery -> scope.launch { routeOpenApp(intent.query) }
-            is QuickCodeIntent.ToggleVirtualScreen -> {
-                val active = phone.setVirtualScreenEnabled(intent.enabled)
-                _snapshot.update { it.copy(virtualScreenActive = active) }
-                addCard("Virtual Screen", "VirtualDisplay", if (active) "Off-screen 720x1280 display active" else "Released", "Done")
+            is QuickCodeIntent.SendVoiceOrAgentPrompt -> scope.launch { sendPrompt(intent.prompt) }
+            is QuickCodeIntent.StopTask -> scope.launch {
+                val body = JSONObject().put("task_id", intent.taskId).toString()
+                postDaemon("/api/agents/tasks/stop", body)
+                refreshDaemonState(probeVersions = false)
             }
-            is QuickCodeIntent.ToggleOverlayBubble -> {
-                phone.setOverlayOrbEnabled(intent.enabled)
-                _snapshot.update { it.copy(overlayBubbleEnabled = intent.enabled) }
-            }
-            is QuickCodeIntent.UpdateChannelConfig -> _snapshot.update { it.copy(channelConfig = intent.cfg) }
-            is QuickCodeIntent.TestChannelAlert -> scope.launch { sendWebhookTest(intent.message) }
-            is QuickCodeIntent.RunShellCommand -> scope.launch {
-                val out = studio.runShell(intent.command)
-                _snapshot.update { it.copy(shellOutput = out, workspaceFiles = studio.listFiles()) }
-            }
-            is QuickCodeIntent.CreateWorkspaceNote -> {
-                val msg = runCatching { studio.saveFile(intent.fileName, intent.content) }.getOrElse { it.message.orEmpty() }
-                _snapshot.update { it.copy(shellOutput = msg, workspaceFiles = studio.listFiles()) }
-            }
-            is QuickCodeIntent.UpdateBrowserUrl -> _snapshot.update { it.copy(browserUrl = intent.url) }
-            is QuickCodeIntent.RecordBrowserEval -> _snapshot.update { it.copy(browserResult = intent.output) }
+            is QuickCodeIntent.RefreshAll -> scope.launch { refreshDaemonState(probeVersions = true) }
         }
     }
 
-    private fun toggleVoice() {
-        val current = _snapshot.value.voicePhase
-        if (current != VoicePhase.IDLE) {
-            voice.stop()
-            _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE) }
-            return
-        }
-        val snap = _snapshot.value
-        voice.start(
-            mode = snap.voiceMode,
-            hubBaseUrl = snap.hubUrl,
-            onPhase = { p -> _snapshot.update { it.copy(voicePhase = p) } },
-            onTranscript = { text, isFinal ->
-                _snapshot.update { it.copy(liveTranscript = text) }
-                if (isFinal) {
-                    scope.launch {
-                        routeCommand(text, speakReply = true)
+    private fun startBootstrapFlow() {
+        scope.launch {
+            installer.installOrRepair().collect { st ->
+                when (st) {
+                    is BootstrapState.Checking -> updateRuntime(BootstrapPhase.CHECKING, "Checking Ubuntu PRoot runtime…", 0.05f)
+                    is BootstrapState.Downloading -> {
+                        val frac = if (st.totalBytes > 0) (st.receivedBytes.toFloat() / st.totalBytes).coerceIn(0f, 1f) else 0f
+                        val mbDone = st.receivedBytes / (1024 * 1024)
+                        val mbTotal = (st.totalBytes / (1024 * 1024)).coerceAtLeast(1)
+                        updateRuntime(BootstrapPhase.DOWNLOADING, "${st.message} ($mbDone / $mbTotal MB)", frac * 0.45f)
+                    }
+                    is BootstrapState.Installing -> {
+                        val frac = if (st.total > 0) (st.done.toFloat() / st.total).coerceIn(0f, 1f) else 0.5f
+                        updateRuntime(BootstrapPhase.EXTRACTING, st.message, 0.45f + frac * 0.45f)
+                    }
+                    is BootstrapState.Failed -> {
+                        _snapshot.update {
+                            it.copy(
+                                runtime = it.runtime.copy(
+                                    phase = BootstrapPhase.FAILED,
+                                    message = st.message,
+                                    error = st.message,
+                                ),
+                            )
+                        }
+                    }
+                    is BootstrapState.Ready -> {
+                        updateRuntime(BootstrapPhase.STARTING_DAEMON, "Booting quickcode-agentd inside ${st.releaseName}…", 0.92f)
+                        bootSupervisor(st.releaseName)
                     }
                 }
-            },
-            onError = { err ->
-                addCard("Voice Notice", snap.voiceMode.label, err, "Info")
-            },
-        )
-    }
-
-    internal suspend fun routeCommand(raw: String, speakReply: Boolean = false) {
-        val text = raw.trim()
-        if (text.isEmpty()) return
-        val start = System.currentTimeMillis()
-        val lower = text.lowercase()
-
-        val (route, detail, status) = when {
-            lower.startsWith("open ") -> {
-                val q = text.substring(5).trim()
-                val res = phone.launchApp(q)
-                Triple("Internal Layer (0-Screenshot)", res.getOrElse { it.message.orEmpty() }, if (res.isSuccess) "Done" else "Blocked")
-            }
-            lower == "screen" || lower.contains("read screen") -> {
-                val tree = phone.readScreenTreeSummary()
-                _snapshot.update { it.copy(lastScreenTree = tree, accessibilityConnected = phone.isAccessibilityConnected()) }
-                Triple("Accessibility Tree", tree, "Done")
-            }
-            lower.startsWith("tap #") -> {
-                val idx = lower.removePrefix("tap #").trim().toIntOrNull()
-                val res = if (idx != null) {
-                    QuickCodeAccessibilityService.instance?.actOnElement(idx) ?: "Accessibility service is off"
-                } else {
-                    "Provide element number like 'tap #3'"
-                }
-                Triple("Find -> Act -> Prove", res, if (res.startsWith("Confirmed")) "Done" else "Refused")
-            }
-            lower.startsWith("sh ") -> {
-                val out = studio.runShell(text.substring(3))
-                _snapshot.update { it.copy(shellOutput = out) }
-                Triple("Local Shell", out, "Done")
-            }
-            else -> delegateViaAgentd(text)
-        }
-
-        val elapsed = System.currentTimeMillis() - start
-        addCard(text, route, detail, status, elapsed)
-        if (speakReply) {
-            _snapshot.update { it.copy(voicePhase = VoicePhase.SPEAKING) }
-            voice.speak(detail.take(180)) {
-                _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE) }
             }
         }
     }
 
-    private suspend fun delegateViaAgentd(prompt: String): Triple<String, String, String> {
-        val snap = _snapshot.value
-        val url = snap.agentdUrl.trimEnd('/') + "/mcp"
-        val body = buildJsonObject {
-            put("jsonrpc", "2.0")
-            put("id", 1)
-            put("method", "tools/call")
-            put(
-                "params",
-                buildJsonObject {
-                    put("name", "agent_delegate")
-                    put(
-                        "arguments",
-                        buildJsonObject {
-                            put("agent", snap.selectedAgent.id)
-                            put("workspace", studio.workspaceDir.absolutePath)
-                            put("prompt", prompt)
-                        },
+    private fun updateRuntime(phase: BootstrapPhase, message: String, progress: Float) {
+        _snapshot.update {
+            it.copy(
+                runtime = it.runtime.copy(
+                    phase = phase,
+                    message = message,
+                    progress = progress,
+                    error = "",
+                ),
+            )
+        }
+    }
+
+    private suspend fun bootSupervisor(releaseName: String) {
+        runCatching { supervisor.ensureRunning() }.onSuccess { ep ->
+            endpoint = ep
+            _snapshot.update {
+                it.copy(
+                    runtime = RuntimeStatusUi(
+                        phase = BootstrapPhase.READY,
+                        message = "$releaseName + quickcode-agentd active",
+                        progress = 1f,
+                        releaseName = releaseName,
+                        agentdPort = ep.port,
+                        agentdTokenHint = ep.token.take(8) + "…",
+                    ),
+                )
+            }
+            refreshDaemonState(probeVersions = true)
+            fetchMcpTools()
+            // Zero-manual: auto-install agy CLI once runtime boots if not installed yet
+            val agyInstalled = _snapshot.value.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
+            if (!agyInstalled && autoProvisionedAgy.compareAndSet(false, true)) {
+                requestInstall(AgentKind.ANTIGRAVITY)
+            }
+        }.onFailure { err ->
+            _snapshot.update {
+                it.copy(
+                    runtime = it.runtime.copy(
+                        phase = BootstrapPhase.FAILED,
+                        message = err.message ?: "agentd boot failed",
+                        error = err.message ?: "agentd boot failed",
+                    ),
+                )
+            }
+        }
+    }
+
+    private suspend fun pollDaemonLoop() {
+        while (true) {
+            delay(2000)
+            if (endpoint != null) {
+                refreshDaemonState(probeVersions = false)
+            }
+        }
+    }
+
+    private fun refreshDaemonState(probeVersions: Boolean) {
+        val ep = endpoint ?: return
+        runCatching {
+            val agentsRaw = getDaemon("/api/agents" + if (probeVersions) "?probe=1" else "")
+            val hubRaw = getDaemon("/api/agy/hub/status")
+            val loginRaw = getDaemon("/api/agy/auth/login")
+
+            val agentsJson = JSONObject(agentsRaw)
+            val catArr = agentsJson.optJSONArray("catalog") ?: JSONArray()
+            val jobsArr = agentsJson.optJSONArray("jobs") ?: JSONArray()
+            val tasksArr = agentsJson.optJSONArray("tasks") ?: JSONArray()
+
+            val jobByKind = mutableMapOf<String, JSONObject>()
+            for (i in 0 until jobsArr.length()) {
+                val j = jobsArr.getJSONObject(i)
+                jobByKind[j.optString("agent")] = j
+            }
+
+            val catalog = buildList {
+                for (i in 0 until catArr.length()) {
+                    val obj = catArr.getJSONObject(i)
+                    val kindStr = obj.optString("kind")
+                    val kind = AgentKind.entries.firstOrNull { it.id == kindStr } ?: continue
+                    val job = jobByKind[kindStr]
+                    add(
+                        AgentCatalogItem(
+                            kind = kind,
+                            installed = obj.optBoolean("installed", false),
+                            binaryPath = obj.optString("binary_path", ""),
+                            version = obj.optString("version", ""),
+                            installing = job?.optBoolean("running", false) == true,
+                            installStage = job?.optString("stage", "") ?: "",
+                            installLog = job?.optString("log", "") ?: "",
+                        ),
                     )
-                },
-            )
-        }.toString()
+                }
+            }
 
-        return runCatching {
-            val resp = http.post(url) {
-                contentType(ContentType.Application.Json)
-                header("Authorization", "Bearer quickcode-local")
-                setBody(body)
-            }.bodyAsText()
-            Triple("Universal MCP -> ${snap.selectedAgent.title}", resp, "Done")
-        }.getOrElse {
-            Triple(
-                "Universal MCP -> ${snap.selectedAgent.title}",
-                "Local agentd (${snap.agentdUrl}) not started yet. Start quickcode-agentd or switch to Local/Phone commands ('open <app>', 'screen', 'sh <cmd>').",
-                "Offline",
+            val tasks = buildList {
+                for (i in 0 until tasksArr.length()) {
+                    val t = tasksArr.getJSONObject(i)
+                    val kind = AgentKind.entries.firstOrNull { it.id == t.optString("agent") } ?: continue
+                    add(
+                        DelegatedTaskUi(
+                            id = t.optString("id"),
+                            agent = kind,
+                            prompt = t.optString("prompt"),
+                            status = t.optString("status"),
+                            output = t.optString("output", ""),
+                            error = t.optString("error", ""),
+                        ),
+                    )
+                }
+            }.reversed()
+
+            val hubJson = JSONObject(hubRaw)
+            val loginJson = JSONObject(loginRaw)
+            val hubState = AgyHubUiState(
+                installed = hubJson.optBoolean("installed", false),
+                running = hubJson.optBoolean("running", false),
+                hubPort = hubJson.optInt("hub_port", 1235),
+                csrfToken = hubJson.optString("csrf_token", ""),
+                voiceReady = hubJson.optBoolean("voice_ready", false),
+                voiceState = hubJson.optString("voice_state", "stopped"),
+                loggedIn = hubJson.optBoolean("logged_in", false),
+                email = hubJson.optString("email", ""),
+                loginState = loginJson.optString("state", "idle"),
+                loginUrl = loginJson.optString("action_url", ""),
+                loginError = loginJson.optString("error", ""),
+                lastError = hubJson.optString("last_error", ""),
             )
+
+            _snapshot.update { cur ->
+                cur.copy(
+                    agyHub = hubState,
+                    catalog = catalog.ifEmpty { cur.catalog },
+                    tasks = tasks,
+                )
+            }
+        }.onFailure { err ->
+            Log.d(TAG, "Daemon refresh error: ${err.message} (${ep.baseUrl})")
         }
     }
 
-    private fun routeOpenApp(query: String) {
-        val res = phone.launchApp(query)
-        addCard("Open $query", "Internal PackageManager", res.getOrElse { it.message.orEmpty() }, if (res.isSuccess) "Done" else "Blocked")
-    }
-
-    private fun refreshPhone() {
-        _snapshot.update {
-            it.copy(
-                accessibilityConnected = phone.isAccessibilityConnected(),
-                installedAppsCount = phone.listLaunchableApps().size,
-                lastScreenTree = phone.readScreenTreeSummary(),
-            )
+    private fun fetchMcpTools() {
+        runCatching {
+            val reqBody = JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", 1)
+                .put("method", "tools/list")
+                .toString()
+            val raw = postDaemon("/mcp", reqBody)
+            val root = JSONObject(raw)
+            val toolsArr = root.optJSONObject("result")?.optJSONArray("tools") ?: return
+            val tools = buildList {
+                for (i in 0 until toolsArr.length()) {
+                    val item = toolsArr.getJSONObject(i)
+                    add(McpToolUi(name = item.optString("name"), description = item.optString("description")))
+                }
+            }
+            _snapshot.update { it.copy(mcpTools = tools) }
         }
     }
 
-    private fun runBootstrapCheck() {
-        val items = studio.inspectManifest()
-        val missing = items.count { !it.installed }
-        _snapshot.update {
-            it.copy(
-                setupItems = items,
-                setupProgressText = if (missing == 0) "All components installed" else "$missing components ready to provision",
-            )
+    private fun requestInstall(kind: AgentKind) {
+        runCatching {
+            val body = JSONObject().put("agent", kind.id).toString()
+            postDaemon("/api/agents/install", body)
+            refreshDaemonState(probeVersions = false)
         }
-        addCard("Auto-Bootstrap Check", "Manifest Verifier", "Checked ${items.size} manifest components ($missing pending)", "Done")
     }
 
-    private suspend fun sendWebhookTest(message: String) {
-        val hook = _snapshot.value.channelConfig.webhookUrl.trim()
-        if (hook.isEmpty()) {
-            _snapshot.update { it.copy(channelConfig = it.channelConfig.copy(lastResult = "Enter a Webhook URL first")) }
+    private fun startGoogleOAuth() {
+        runCatching {
+            val raw = postDaemon("/api/agy/auth/login", "{}")
+            val obj = JSONObject(raw)
+            val actionUrl = obj.optString("action_url", "")
+            refreshDaemonState(probeVersions = false)
+            if (actionUrl.startsWith("https://")) {
+                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(actionUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appContext.startActivity(viewIntent)
+            }
+        }.onFailure { err ->
+            _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginError = err.message ?: "Login start failed")) }
+        }
+    }
+
+    private fun submitGoogleAuthCode(input: String) {
+        runCatching {
+            val body = JSONObject().put("input", input).toString()
+            postDaemon("/api/agy/auth/complete", body)
+            Thread.sleep(600)
+            postDaemon("/api/agy/hub/start", "{}")
+            refreshDaemonState(probeVersions = true)
+        }.onFailure { err ->
+            _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginError = err.message ?: "Submit failed")) }
+        }
+    }
+
+    private fun logoutGoogle() {
+        voice.stopCall()
+        runCatching { postDaemon("/api/agy/auth/logout", "{}") }
+        refreshDaemonState(probeVersions = true)
+    }
+
+    private suspend fun toggleVoiceCall() {
+        if (voice.isRunning) {
+            voice.stopCall()
+            _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE, voiceStatusText = "Call stopped") }
             return
         }
-        val res = runCatching {
-            val resp = http.post(hook) {
-                contentType(ContentType.Application.Json)
-                setBody(buildJsonObject { put("source", "quickcode"); put("text", message) }.toString())
-            }
-            "Delivered HTTP ${resp.status.value}"
-        }.getOrElse { "Failed: ${it.message}" }
-        _snapshot.update { it.copy(channelConfig = it.channelConfig.copy(lastResult = res)) }
-        addCard("Channel Alert", "Webhook Bridge", res, if (res.startsWith("Delivered")) "Done" else "Failed")
+        val hub = _snapshot.value.agyHub
+        if (!hub.installed) {
+            requestInstall(AgentKind.ANTIGRAVITY)
+            _snapshot.update { it.copy(voiceStatusText = "Installing agy CLI first…") }
+            return
+        }
+        if (!hub.loggedIn) {
+            _snapshot.update { it.copy(voiceStatusText = "Sign in with Google to start Live Voice") }
+            return
+        }
+        if (!hub.running || !hub.voiceReady) {
+            postDaemon("/api/agy/hub/start", "{}")
+            refreshDaemonState(probeVersions = false)
+        }
+        val latestHub = _snapshot.value.agyHub
+        val hubUrl = "http://127.0.0.1:${latestHub.hubPort}"
+        voice.startCall(
+            hubBaseUrl = hubUrl,
+            csrfToken = latestHub.csrfToken,
+            callbacks = VoiceCallCallbacks(
+                onPhase = { phase, detail ->
+                    _snapshot.update { it.copy(voicePhase = phase, voiceStatusText = detail) }
+                },
+                onUserTranscript = { text, _ ->
+                    _snapshot.update { it.copy(userTranscript = text) }
+                },
+                onAgentTranscript = { text ->
+                    _snapshot.update { it.copy(agentTranscript = text) }
+                },
+                onError = { err ->
+                    _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE, voiceStatusText = err) }
+                },
+            ),
+        )
     }
 
-    private fun addCard(title: String, route: String, detail: String, status: String, elapsedMs: Long = 0L) {
-        val card = ActivityCard(
-            id = "${System.currentTimeMillis()}-${_snapshot.value.activityFeed.size}",
-            title = title,
-            routeLabel = route,
-            detail = detail,
-            status = status,
-            elapsedMs = elapsedMs,
-        )
-        _snapshot.update { it.copy(activityFeed = listOf(card) + it.activityFeed.take(24)) }
+    private fun sendPrompt(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        if (voice.isRunning && _snapshot.value.selectedAgent == AgentKind.ANTIGRAVITY) {
+            voice.sendTypedTurn(clean)
+            _snapshot.update { it.copy(userTranscript = clean) }
+            return
+        }
+        val target = _snapshot.value.selectedAgent
+        val rpc = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", System.currentTimeMillis())
+            .put("method", "tools/call")
+            .put(
+                "params",
+                JSONObject()
+                    .put("name", "agent_delegate")
+                    .put(
+                        "arguments",
+                        JSONObject()
+                            .put("agent", target.id)
+                            .put("workspace", "/root/workspace")
+                            .put("prompt", clean),
+                    ),
+            )
+            .toString()
+        runCatching {
+            postDaemon("/mcp", rpc)
+            refreshDaemonState(probeVersions = false)
+        }
+    }
+
+    private fun getDaemon(path: String): String {
+        val ep = endpoint ?: error("agentd not running")
+        val req = Request.Builder()
+            .url(ep.baseUrl + path)
+            .header("Authorization", "Bearer ${ep.token}")
+            .get()
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val body = resp.body.string()
+            if (!resp.isSuccessful) error("HTTP ${resp.code}: $body")
+            return body
+        }
+    }
+
+    private fun postDaemon(path: String, jsonBody: String): String {
+        val ep = endpoint ?: error("agentd not running")
+        val req = Request.Builder()
+            .url(ep.baseUrl + path)
+            .header("Authorization", "Bearer ${ep.token}")
+            .header("Accept", "application/json")
+            .post(jsonBody.toRequestBody(jsonMedia))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val body = resp.body.string()
+            if (!resp.isSuccessful) error("HTTP ${resp.code}: $body")
+            return body
+        }
+    }
+
+    private companion object {
+        const val TAG = "QuickCodeGateway"
     }
 }

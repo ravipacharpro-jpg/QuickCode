@@ -1,0 +1,564 @@
+package agyhub
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"quickcode-agentd/pkg/agents"
+)
+
+const defaultHubPort = 1235
+
+var (
+	googleAuthURLRe = regexp.MustCompile(`https://accounts\.google\.com/[^\s"'<>]+`)
+	csrfJSONRe      = regexp.MustCompile(`"csrfToken"\s*:\s*"([^"]+)"`)
+	csrfHTMLRe      = regexp.MustCompile(`(?i)(?:csrf[_-]?token|csrfToken)["']?\s*[:=]\s*["']([^"']+)["']`)
+	statusEmailRe   = regexp.MustCompile(`(?i)signed in as\s+([^\s()]+)`)
+)
+
+type StatusSnapshot struct {
+	Installed  bool     `json:"installed"`
+	BinaryPath string   `json:"binary_path,omitempty"`
+	Running    bool     `json:"running"`
+	HubPort    int      `json:"hub_port"`
+	CsrfToken  string   `json:"csrf_token,omitempty"`
+	VoiceReady bool     `json:"voice_ready"`
+	VoiceState string   `json:"voice_state"`
+	LoggedIn   bool     `json:"logged_in"`
+	AuthMethod string   `json:"auth_method"`
+	Email      string   `json:"email,omitempty"`
+	LastError  string   `json:"last_error,omitempty"`
+	Logs       []string `json:"logs,omitempty"`
+}
+
+type LoginSnapshot struct {
+	ID        string `json:"login_id"`
+	State     string `json:"state"`
+	ActionURL string `json:"action_url,omitempty"`
+	ManualURL string `json:"manual_url,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+type loginSession struct {
+	id        string
+	state     string
+	actionURL string
+	manualURL string
+	errMsg    string
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	mu        sync.Mutex
+}
+
+type Supervisor struct {
+	homeDir    string
+	workspace  string
+	agentdPort int
+	agentdTok  string
+	hubPort    int
+	client     *http.Client
+
+	mu        sync.Mutex
+	cmd       *exec.Cmd
+	cancel    context.CancelFunc
+	csrfToken string
+	voiceOK   bool
+	voiceMsg  string
+	lastErr   string
+	logs      []string
+	login     *loginSession
+}
+
+func NewSupervisor(homeDir, workspace string, agentdPort int, agentdTok string) *Supervisor {
+	return &Supervisor{
+		homeDir:    agents.ResolveHomeDir(homeDir),
+		workspace:  workspace,
+		agentdPort: agentdPort,
+		agentdTok:  agentdTok,
+		hubPort:    defaultHubPort,
+		client:     &http.Client{Timeout: 3 * time.Second},
+		voiceMsg:   "stopped",
+	}
+}
+
+func (s *Supervisor) resolveAgy() string {
+	return agents.ResolveBinary(s.homeDir, "agy")
+}
+
+func (s *Supervisor) tokenFiles() []string {
+	gemDir := filepath.Join(s.homeDir, ".gemini")
+	return []string{
+		filepath.Join(gemDir, "jetski-standalone-oauth-token-unified"),
+		filepath.Join(gemDir, "jetski-standalone-oauth-token"),
+	}
+}
+
+func (s *Supervisor) CheckAuth(ctx context.Context) (loggedIn bool, method string, email string) {
+	for _, p := range s.tokenFiles() {
+		data, err := os.ReadFile(p)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		var tok struct {
+			IDTokenEmail string `json:"id_token_email"`
+			Email        string `json:"email"`
+		}
+		if json.Unmarshal(data, &tok) == nil {
+			email = strings.TrimSpace(tok.IDTokenEmail)
+			if email == "" {
+				email = strings.TrimSpace(tok.Email)
+			}
+		}
+		loggedIn = true
+		method = "google"
+		break
+	}
+	if !loggedIn {
+		if bin := s.resolveAgy(); bin != "" {
+			cCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			cmd := exec.CommandContext(cCtx, bin, "login", "--status")
+			cmd.Env = agents.BuildRuntimeEnv(s.homeDir)
+			out, err := cmd.Output()
+			cancel()
+			if err == nil {
+				loggedIn = true
+				method = "google"
+				if m := statusEmailRe.FindStringSubmatch(string(out)); len(m) > 1 {
+					email = strings.TrimSpace(m[1])
+				}
+			}
+		}
+	}
+	if method == "" {
+		method = "none"
+	}
+	return loggedIn, method, email
+}
+
+func (s *Supervisor) StartLogin() (LoginSnapshot, error) {
+	bin := s.resolveAgy()
+	if bin == "" {
+		return LoginSnapshot{}, errors.New("agy is not installed yet")
+	}
+	s.CancelLogin()
+
+	cmd := exec.Command(bin, "login", "--no-browser")
+	cmd.Env = agents.BuildRuntimeEnv(s.homeDir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return LoginSnapshot{}, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return LoginSnapshot{}, err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		return LoginSnapshot{}, err
+	}
+
+	ls := &loginSession{
+		id:        fmt.Sprintf("login-%d", time.Now().UnixNano()),
+		state:     "pending",
+		manualURL: "http://127.0.0.1",
+		cmd:       cmd,
+		stdin:     stdin,
+	}
+
+	s.mu.Lock()
+	s.login = ls
+	s.mu.Unlock()
+
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 32<<10), 256<<10)
+		var lines []string
+		for sc.Scan() {
+			line := sc.Text()
+			lines = append(lines, line)
+			if match := googleAuthURLRe.FindString(line); match != "" {
+				ls.mu.Lock()
+				ls.actionURL = strings.TrimRight(match, `.,;:)]'"`)
+				ls.mu.Unlock()
+			}
+		}
+		err := cmd.Wait()
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		if ls.state == "cancelled" {
+			return
+		}
+		if err != nil {
+			ls.state = "failed"
+			if len(lines) > 0 {
+				ls.errMsg = strings.Join(lines[maxInt(0, len(lines)-3):], " | ")
+			} else {
+				ls.errMsg = err.Error()
+			}
+		} else {
+			ls.state = "succeeded"
+		}
+	}()
+
+	// Wait briefly for the Google login URL to print cleanly
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ls.mu.Lock()
+		hasURL := ls.actionURL != "" || ls.state != "pending"
+		snap := LoginSnapshot{
+			ID:        ls.id,
+			State:     ls.state,
+			ActionURL: ls.actionURL,
+			ManualURL: ls.manualURL,
+			Error:     ls.errMsg,
+		}
+		ls.mu.Unlock()
+		if hasURL {
+			return snap, nil
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	return s.LoginStatus(), nil
+}
+
+func (s *Supervisor) SubmitLoginCode(codeOrURL string) error {
+	s.mu.Lock()
+	ls := s.login
+	s.mu.Unlock()
+	if ls == nil {
+		return errors.New("no active login session")
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.stdin == nil || ls.state != "pending" {
+		return errors.New("login session is not waiting for input")
+	}
+	clean := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(codeOrURL, "\r", ""), "\n", ""))
+	_, err := io.WriteString(ls.stdin, clean+"\n")
+	return err
+}
+
+func (s *Supervisor) LoginStatus() LoginSnapshot {
+	s.mu.Lock()
+	ls := s.login
+	s.mu.Unlock()
+	if ls == nil {
+		return LoginSnapshot{State: "idle"}
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return LoginSnapshot{
+		ID:        ls.id,
+		State:     ls.state,
+		ActionURL: ls.actionURL,
+		ManualURL: ls.manualURL,
+		Error:     ls.errMsg,
+	}
+}
+
+func (s *Supervisor) CancelLogin() {
+	s.mu.Lock()
+	ls := s.login
+	s.login = nil
+	s.mu.Unlock()
+	if ls == nil {
+		return
+	}
+	ls.mu.Lock()
+	if ls.state == "pending" {
+		ls.state = "cancelled"
+	}
+	if ls.stdin != nil {
+		_ = ls.stdin.Close()
+		ls.stdin = nil
+	}
+	if ls.cmd != nil && ls.cmd.Process != nil {
+		_ = syscall.Kill(-ls.cmd.Process.Pid, syscall.SIGKILL)
+	}
+	ls.mu.Unlock()
+}
+
+func (s *Supervisor) Logout() {
+	s.CancelLogin()
+	s.Stop()
+	for _, p := range s.tokenFiles() {
+		_ = os.Remove(p)
+	}
+}
+
+// WriteMCPConfigs registers QuickCode's loopback Universal MCP server across CLI agents.
+func (s *Supervisor) WriteMCPConfigs() error {
+	if s.agentdPort <= 0 || s.agentdTok == "" {
+		return nil
+	}
+	mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", s.agentdPort)
+	cfgDir := filepath.Join(s.homeDir, ".gemini", "config")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		return err
+	}
+	cfgPath := filepath.Join(cfgDir, "mcp_config.json")
+	raw := map[string]interface{}{}
+	if data, err := os.ReadFile(cfgPath); err == nil {
+		_ = json.Unmarshal(data, &raw)
+	}
+	servers, _ := raw["mcpServers"].(map[string]interface{})
+	if servers == nil {
+		servers = map[string]interface{}{}
+	}
+	servers["quickcode-mcp"] = map[string]interface{}{
+		"serverUrl": mcpURL,
+		"headers": map[string]string{
+			"Authorization": "Bearer " + s.agentdTok,
+		},
+	}
+	raw["mcpServers"] = servers
+	encoded, err := json.MarshalIndent(raw, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(cfgPath, encoded, 0o600)
+}
+
+func (s *Supervisor) Start(ctx context.Context) error {
+	bin := s.resolveAgy()
+	if bin == "" {
+		return errors.New("agy is not installed yet")
+	}
+	_ = s.WriteMCPConfigs()
+
+	s.mu.Lock()
+	if s.cmd != nil && s.cmd.Process != nil {
+		s.mu.Unlock()
+		return nil
+	}
+	s.lastErr = ""
+	s.voiceOK = false
+	s.voiceMsg = "starting"
+	args := []string{
+		"--hub",
+		fmt.Sprintf("--hub-port=%d", s.hubPort),
+		"--app_data_dir=quickcode",
+	}
+	if s.workspace != "" {
+		_ = os.MkdirAll(s.workspace, 0o755)
+		args = append(args, "--add-dir="+s.workspace)
+	}
+	hCtx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(hCtx, bin, args...)
+	cmd.Env = agents.BuildRuntimeEnv(s.homeDir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		s.mu.Unlock()
+		return err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		cancel()
+		s.lastErr = err.Error()
+		s.voiceMsg = "error"
+		s.mu.Unlock()
+		return err
+	}
+	s.cmd = cmd
+	s.cancel = cancel
+	s.mu.Unlock()
+
+	go func() {
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 32<<10), 256<<10)
+		for sc.Scan() {
+			s.appendLog(sc.Text())
+		}
+		err := cmd.Wait()
+		s.mu.Lock()
+		if s.cmd == cmd {
+			s.cmd = nil
+			s.cancel = nil
+			s.csrfToken = ""
+			s.voiceOK = false
+			if err != nil {
+				s.lastErr = err.Error()
+				s.voiceMsg = "exited"
+			} else {
+				s.voiceMsg = "stopped"
+			}
+		}
+		s.mu.Unlock()
+	}()
+
+	// Poll up to 8s for CSRF token + /voice/health readiness
+	deadline := time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		s.probeHub()
+		s.mu.Lock()
+		ready := s.csrfToken != "" && s.voiceOK
+		s.mu.Unlock()
+		if ready {
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	s.probeHub()
+	return nil
+}
+
+func (s *Supervisor) Stop() {
+	s.mu.Lock()
+	cancel := s.cancel
+	cmd := s.cmd
+	s.cancel = nil
+	s.cmd = nil
+	s.csrfToken = ""
+	s.voiceOK = false
+	s.voiceMsg = "stopped"
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if cmd != nil && cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+func (s *Supervisor) Status(ctx context.Context) StatusSnapshot {
+	bin := s.resolveAgy()
+	loggedIn, method, email := s.CheckAuth(ctx)
+
+	s.mu.Lock()
+	running := s.cmd != nil && s.cmd.Process != nil
+	s.mu.Unlock()
+
+	if running {
+		s.probeHub()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	logsCopy := append([]string(nil), s.logs...)
+	return StatusSnapshot{
+		Installed:  bin != "",
+		BinaryPath: bin,
+		Running:    s.cmd != nil && s.cmd.Process != nil,
+		HubPort:    s.hubPort,
+		CsrfToken:  s.csrfToken,
+		VoiceReady: s.voiceOK,
+		VoiceState: s.voiceMsg,
+		LoggedIn:   loggedIn,
+		AuthMethod: method,
+		Email:      email,
+		LastError:  s.lastErr,
+		Logs:       logsCopy,
+	}
+}
+
+func (s *Supervisor) probeHub() {
+	base := fmt.Sprintf("http://127.0.0.1:%d", s.hubPort)
+	csrf := s.fetchCSRF(base)
+	voiceOK, state := s.fetchVoiceHealth(base, csrf)
+
+	s.mu.Lock()
+	if csrf != "" {
+		s.csrfToken = csrf
+	}
+	s.voiceOK = voiceOK
+	s.voiceMsg = state
+	s.mu.Unlock()
+}
+
+func (s *Supervisor) fetchCSRF(base string) string {
+	req, err := http.NewRequest(http.MethodGet, base+"/", nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if h := strings.TrimSpace(resp.Header.Get("x-codeium-csrf-token")); h != "" {
+		return h
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	if err != nil {
+		return ""
+	}
+	str := string(body)
+	if m := csrfJSONRe.FindStringSubmatch(str); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	if m := csrfHTMLRe.FindStringSubmatch(str); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+func (s *Supervisor) fetchVoiceHealth(base, csrf string) (bool, string) {
+	req, err := http.NewRequest(http.MethodGet, base+"/voice/health", nil)
+	if err != nil {
+		return false, "error"
+	}
+	if csrf != "" {
+		req.Header.Set("x-codeium-csrf-token", csrf)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return false, "unreachable"
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+	var payload struct {
+		Ready bool   `json:"ready"`
+		State string `json:"state"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	if resp.StatusCode == http.StatusOK && (payload.Ready || payload.State == "ready" || len(body) > 0) {
+		return true, "ready"
+	}
+	if payload.State != "" {
+		return false, payload.State
+	}
+	return false, fmt.Sprintf("http_%d", resp.StatusCode)
+}
+
+func (s *Supervisor) appendLog(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logs = append(s.logs, line)
+	if len(s.logs) > 80 {
+		s.logs = s.logs[len(s.logs)-80:]
+	}
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

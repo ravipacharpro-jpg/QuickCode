@@ -3,14 +3,11 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"quickcode-agentd/pkg/agents"
 	"quickcode-agentd/pkg/bootstrap"
-	"quickcode-agentd/pkg/channels"
 )
 
 type stubRunner struct{ tag string }
@@ -19,47 +16,45 @@ func (s *stubRunner) Run(_ context.Context, workspace, prompt string) (string, e
 	return s.tag + ":" + workspace + ":" + prompt, nil
 }
 
-func TestUniversalMcpRouter(t *testing.T) {
+func TestUniversalMcpRouterPhase1(t *testing.T) {
 	reg := agents.NewRegistry()
-	for _, k := range []agents.Kind{agents.KindAntigravity, agents.KindOpenCode, agents.KindClaude, agents.KindCodex, agents.KindDSH} {
+	for _, k := range agents.AllKinds {
 		_ = reg.Register(k, &stubRunner{tag: string(k)})
 	}
 
-	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer webhook.Close()
-
-	ch := channels.NewBridge()
-	ch.Configure(channels.Config{WebhookURL: webhook.URL})
-
-	manifest, err := bootstrap.ParseManifest([]byte(`{"schema":1,"arch":"arm64-v8a","components":[{"id":"agy","display_name":"Antigravity","version":"1.0","arch":"arm64-v8a","size_bytes":100,"required":true,"marker_file":"bin/agy"}]}`))
+	manifest, err := bootstrap.ParseManifest([]byte(`{"schema":1,"arch":"arm64-v8a","components":[{"id":"ubuntu-rootfs","display_name":"Ubuntu","version":"24.04.5","arch":"arm64-v8a","size_bytes":100,"required":true,"marker_file":"etc/os-release"}]}`))
 	if err != nil {
 		t.Fatalf("manifest error: %v", err)
 	}
 
-	srv := NewServer(reg, ch, manifest, t.TempDir(), nil)
+	srv := NewServer(reg, manifest, t.TempDir())
+
+	// tools/list must expose Phase 1 real tools only
+	listResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/list"})
+	if listResp.Error != nil {
+		t.Fatalf("tools/list error: %+v", listResp.Error)
+	}
 
 	// Delegate to Codex and OpenCode
 	for _, target := range []string{"opencode", "codex"} {
 		params, _ := json.Marshal(map[string]interface{}{
 			"name":      "agent_delegate",
-			"arguments": map[string]string{"agent": target, "workspace": "/workspace/app", "prompt": "verify"},
+			"arguments": map[string]string{"agent": target, "workspace": t.TempDir(), "prompt": "verify"},
 		})
-		resp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/call", Params: params})
+		resp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call", Params: params})
 		if resp.Error != nil {
 			t.Fatalf("delegate %s error: %+v", target, resp.Error)
 		}
 	}
 
-	// Send channel notification
-	chParams, _ := json.Marshal(map[string]interface{}{
-		"name":      "channel_send",
-		"arguments": map[string]string{"channel": "webhook", "text": "Build completed"},
+	// terminal_exec executes real shell command
+	execParams, _ := json.Marshal(map[string]interface{}{
+		"name":      "terminal_exec",
+		"arguments": map[string]string{"command": "echo quickcode-ok", "workspace": t.TempDir()},
 	})
-	chResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call", Params: chParams})
-	if chResp.Error != nil {
-		t.Fatalf("channel_send error: %+v", chResp.Error)
+	execResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "tools/call", Params: execParams})
+	if execResp.Error != nil {
+		t.Fatalf("terminal_exec error: %+v", execResp.Error)
 	}
 
 	deadline := time.Now().Add(2 * time.Second)

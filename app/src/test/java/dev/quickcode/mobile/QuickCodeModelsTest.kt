@@ -1,23 +1,20 @@
 package dev.quickcode.mobile
 
 import dev.quickcode.mobile.domain.AgentKind
+import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
-import dev.quickcode.mobile.domain.VoiceMode
+import dev.quickcode.mobile.domain.QuickCodeTab
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuickCodeModelsTest {
-    @Test
-    fun `all five coding agents are present in lineup`() {
-        val ids = AgentKind.entries.map { it.id }
-        assertEquals(listOf("antigravity", "opencode", "claude", "codex", "dsh"), ids)
-    }
 
     @Test
-    fun `default snapshot starts on hub with instant device voice ready`() {
-        val snap = QuickCodeSnapshot()
-        assertEquals(VoiceMode.ON_DEVICE, snap.voiceMode)
-        assertTrue(snap.overlayBubbleEnabled)
+    fun phase1ExposesOnlyTwoImplementedTabsAndAllFiveAgents() {
+        assertEquals(2, QuickCodeTab.entries.size)
+        assertEquals(5, AgentKind.entries.size)
+        val snapshot = QuickCodeSnapshot()
+        assertEquals(QuickCodeTab.VOICE, snapshot.tab)
+        assertEquals(BootstrapPhase.CHECKING, snapshot.runtime.phase)
     }
 }

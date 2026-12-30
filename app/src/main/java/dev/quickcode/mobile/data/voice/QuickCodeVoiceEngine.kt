@@ -1,174 +1,358 @@
 package dev.quickcode.mobile.data.voice
 
+import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
-import dev.quickcode.mobile.domain.VoiceMode
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.util.Log
+import dev.quickcode.mobile.domain.AudioOutputRoute
 import dev.quickcode.mobile.domain.VoicePhase
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.okhttp.OkHttp
-import io.ktor.client.plugins.websocket.WebSockets
-import io.ktor.client.plugins.websocket.webSocket
-import io.ktor.websocket.Frame
-import io.ktor.websocket.readBytes
-import io.ktor.websocket.readText
-import java.util.Locale
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlinx.coroutines.CoroutineScope
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
+
+internal data class VoiceCallCallbacks(
+    val onPhase: (VoicePhase, String) -> Unit,
+    val onUserTranscript: (String, Boolean) -> Unit,
+    val onAgentTranscript: (String) -> Unit,
+    val onError: (String) -> Unit,
+)
 
 /**
- * Dual-mode Live Voice Engine:
- * - GEMINI_HUB: Connects to Google-authenticated `agy --hub /voice/ws` (no API key)
- *   streaming 16 kHz PCM mic frames and playing 24 kHz audio with <20 ms barge-in stop.
- * - ON_DEVICE: Zero-config Android SpeechRecognizer + TTS with instant barge-in
- *   so live voice works immediately on first app launch.
+ * Full-duplex Google-OAuth Live Voice call engine speaking binary Voice.proto frames over
+ * agy --hub (/voice/ws, Sec-WebSocket-Protocol: jetski-voice-proto).
+ *
+ * Audio pipeline:
+ * - AudioManager.MODE_IN_COMMUNICATION + USAGE_VOICE_COMMUNICATION
+ * - 16 kHz mono PCM AudioRecord (VOICE_COMMUNICATION) with AcousticEchoCanceler + NoiseSuppressor ON, AGC OFF
+ * - 600 ms pre-roll ring buffer (19,200 bytes) drained into WebSocket once open
+ * - 24 kHz -> 48 kHz linear upsample AudioTrack with atomic generation counter & <20 ms flush on clear_audio / barge-in
  */
-class QuickCodeVoiceEngine(private val context: Context) {
-    private val app = context.applicationContext
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+internal class QuickCodeVoiceEngine(context: Context) {
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
 
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
-    private var recognizer: SpeechRecognizer? = null
-    private var hubJob: Job? = null
-    private var activeTrack: AudioTrack? = null
-    private val speakingFlag = AtomicBoolean(false)
+    private val running = AtomicBoolean(false)
+    private val muted = AtomicBoolean(false)
+    private val playGen = AtomicInteger(0)
+    private val activeWs = AtomicReference<WebSocket?>(null)
+    private val playQueue = LinkedBlockingQueue<Pair<Int, ByteArray>>()
 
-    private val wsClient by lazy {
-        HttpClient(OkHttp) {
-            install(WebSockets)
-        }
-    }
+    @Volatile private var audioRecord: AudioRecord? = null
+    @Volatile private var aec: AcousticEchoCanceler? = null
+    @Volatile private var ns: NoiseSuppressor? = null
+    @Volatile private var agc: AutomaticGainControl? = null
+    @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var recordThread: Thread? = null
+    @Volatile private var playThread: Thread? = null
+    @Volatile private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    @Volatile private var outputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER
 
-    fun initTts() {
-        if (tts != null) return
-        mainHandler.post {
-            tts = TextToSpeech(app) { status ->
-                ttsReady = status == TextToSpeech.SUCCESS
-                if (ttsReady) {
-                    tts?.language = Locale.forLanguageTag("hi-IN")
+    val isRunning: Boolean get() = running.get()
+
+    suspend fun probeHealth(hubBaseUrl: String, csrfToken: String): Result<String> = withContext(Dispatchers.IO) {
+        val base = hubBaseUrl.trimEnd('/')
+        repeat(10) { attempt ->
+            val req = Request.Builder()
+                .url("$base/voice/health")
+                .apply { if (csrfToken.isNotBlank()) header("x-codeium-csrf-token", csrfToken) }
+                .get()
+                .build()
+            val res = runCatching {
+                client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    val body = resp.body.string()
+                    code to body
                 }
             }
+            val (code, body) = res.getOrElse { err ->
+                return@withContext Result.failure(err)
+            }
+            if (code == 200) return@withContext Result.success(body)
+            if (code == 404) return@withContext Result.failure(IllegalStateException("Voice endpoint unavailable on this agy build (404)"))
+            if (attempt < 9) delay(350)
         }
+        Result.failure(IllegalStateException("agy voice hub health check timed out (503 warming up)"))
     }
 
-    fun start(
-        mode: VoiceMode,
+    suspend fun startCall(
         hubBaseUrl: String,
-        onPhase: (VoicePhase) -> Unit,
-        onTranscript: (String, Boolean) -> Unit,
-        onError: (String) -> Unit,
+        csrfToken: String,
+        voiceName: String = "Fola",
+        conversationId: String = UUID.randomUUID().toString(),
+        callbacks: VoiceCallCallbacks,
     ) {
-        stop()
-        when (mode) {
-            VoiceMode.GEMINI_HUB -> startHubSession(hubBaseUrl, onPhase, onTranscript, onError)
-            VoiceMode.ON_DEVICE -> startDeviceRecognition(onPhase, onTranscript, onError)
-        }
-    }
+        stopCall()
+        running.set(true)
+        callbacks.onPhase(VoicePhase.CONNECTING, "Probing agy --hub /voice/health…")
 
-    private fun startHubSession(
-        hubBaseUrl: String,
-        onPhase: (VoicePhase) -> Unit,
-        onTranscript: (String, Boolean) -> Unit,
-        onError: (String) -> Unit,
-    ) {
-        onPhase(VoicePhase.CONNECTING)
-        val wsUrl = hubBaseUrl.trimEnd('/')
+        val health = probeHealth(hubBaseUrl, csrfToken)
+        if (health.isFailure) {
+            running.set(false)
+            val err = health.exceptionOrNull()?.message ?: "agy voice hub unavailable"
+            callbacks.onError(err)
+            callbacks.onPhase(VoicePhase.IDLE, err)
+            return
+        }
+
+        configureAudioRouting(outputRoute)
+        startPlayerThread()
+        val preRollBuffer = PreRollRingBuffer(PRE_ROLL_BYTES)
+        startRecorderThread(preRollBuffer, callbacks)
+
+        val wsBase = hubBaseUrl.trimEnd('/')
             .replaceFirst("http://", "ws://")
-            .replaceFirst("https://", "wss://") + "/voice/ws"
+            .replaceFirst("https://", "wss://")
+        val wsUrl = "$wsBase/voice/ws?conversation_id=$conversationId&sample_rate=$MIC_SAMPLE_RATE&voice=$voiceName"
 
-        hubJob = scope.launch {
-            val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            val prevMode = am.mode
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            try {
-                wsClient.webSocket(wsUrl) {
-                    onPhase(VoicePhase.LISTENING)
-                    val micJob = launch { streamMicPcm { bytes -> send(Frame.Binary(true, bytes)) } }
-                    for (frame in incoming) {
-                        when (frame) {
-                            is Frame.Text -> {
-                                val msg = frame.readText()
-                                if (msg.isNotBlank()) onTranscript(msg, false)
-                            }
-                            is Frame.Binary -> {
-                                onPhase(VoicePhase.SPEAKING)
-                                playPcmChunk(frame.readBytes())
-                            }
-                            else -> Unit
-                        }
+        val req = Request.Builder()
+            .url(wsUrl)
+            .header("Sec-WebSocket-Protocol", "jetski-voice-proto")
+            .header("User-Agent", "QuickCode-Android-Voice")
+            .apply { if (csrfToken.isNotBlank()) header("x-codeium-csrf-token", csrfToken) }
+            .build()
+
+        val ws = client.newWebSocket(
+            req,
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (!running.get()) {
+                        webSocket.close(1000, "cancelled")
+                        return
                     }
-                    micJob.cancel()
+                    activeWs.set(webSocket)
+                    callbacks.onPhase(VoicePhase.LISTENING, "Live Voice active (jetski-voice-proto)")
+                    // Flush 600ms pre-roll immediately in 20ms chunks
+                    val preRoll = preRollBuffer.drain()
+                    var offset = 0
+                    while (offset < preRoll.size) {
+                        val end = minOf(offset + MIC_CHUNK_BYTES, preRoll.size)
+                        val msg = VoiceProtoCodec.encodeMicAudio(preRoll.copyOfRange(offset, end))
+                        webSocket.send(msg.toByteString())
+                        offset = end
+                    }
                 }
-            } catch (t: Throwable) {
-                onError("Hub /voice/ws unreachable (${t.message}). Using Device Voice or start agy hub.")
-                onPhase(VoicePhase.IDLE)
-            } finally {
-                am.mode = prevMode
-                releaseTrack()
-            }
-        }
-    }
 
-    @Suppress("MissingPermission")
-    private suspend fun streamMicPcm(onChunk: suspend (ByteArray) -> Unit) {
-        val sampleRate = 16_000
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(1280)
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    handleServerPacket(bytes.toByteArray(), callbacks)
+                }
 
-        val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2,
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    Log.w(TAG, "WebSocket failure", t)
+                    if (running.get()) {
+                        callbacks.onError(t.message ?: "Live voice socket error")
+                        stopCall()
+                        callbacks.onPhase(VoicePhase.IDLE, "Disconnected")
+                    }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (running.get()) {
+                        stopCall()
+                        callbacks.onPhase(VoicePhase.IDLE, "Call ended ($code)")
+                    }
+                }
+            },
         )
-        val aec = if (AcousticEchoCanceler.isAvailable()) {
-            AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
-        } else {
-            null
-        }
-        val buf = ByteArray(1280) // 40 ms @ 16 kHz mono
-        try {
-            record.startRecording()
-            while (scope.isActive && record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                val read = record.read(buf, 0, buf.size)
-                if (read > 0) onChunk(buf.copyOf(read))
-            }
-        } finally {
-            aec?.release()
-            runCatching { record.stop() }
-            record.release()
+        activeWs.set(ws)
+    }
+
+    fun sendTypedTurn(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val ws = activeWs.get() ?: return
+        val encoded = VoiceProtoCodec.encodeUserTranscript(clean, isFinal = true)
+        ws.send(encoded.toByteString())
+    }
+
+    fun setMuted(isMuted: Boolean) {
+        muted.set(isMuted)
+    }
+
+    fun selectOutputRoute(route: AudioOutputRoute) {
+        outputRoute = route
+        if (running.get()) {
+            configureAudioRouting(route)
         }
     }
 
-    private fun playPcmChunk(bytes: ByteArray) {
-        if (bytes.isEmpty()) return
-        val track = activeTrack ?: AudioTrack.Builder()
+    /**
+     * <20ms local + protocol barge-in: increments generation counter, clears queued PCM,
+     * and pauses+flushes+restarts AudioTrack immediately.
+     */
+    fun bargeIn() {
+        playGen.incrementAndGet()
+        playQueue.clear()
+        val track = audioTrack ?: return
+        runCatching {
+            if (track.state == AudioTrack.STATE_INITIALIZED) {
+                track.pause()
+                track.flush()
+                track.play()
+            }
+        }
+    }
+
+    fun stopCall() {
+        running.set(false)
+        bargeIn()
+        activeWs.getAndSet(null)?.let { ws ->
+            runCatching { ws.close(1000, "stopped") }
+        }
+        runCatching { audioRecord?.stop() }
+        runCatching { audioRecord?.release() }
+        audioRecord = null
+        runCatching { aec?.release() }; aec = null
+        runCatching { ns?.release() }; ns = null
+        runCatching { agc?.release() }; agc = null
+
+        recordThread?.interrupt()
+        recordThread = null
+        playThread?.interrupt()
+        playThread = null
+
+        runCatching { audioTrack?.stop() }
+        runCatching { audioTrack?.release() }
+        audioTrack = null
+        restoreAudioRouting()
+    }
+
+    private fun handleServerPacket(raw: ByteArray, callbacks: VoiceCallCallbacks) {
+        val msgs = runCatching { VoiceProtoCodec.decodeServerMessage(raw) }.getOrNull().orEmpty()
+        for (msg in msgs) {
+            when (msg) {
+                is VoiceProtoCodec.ServerMessage.VoiceAudio -> {
+                    val gen = playGen.get()
+                    if (msg.pcm24kMono.isNotEmpty()) {
+                        callbacks.onPhase(VoicePhase.SPEAKING, "Gemini speaking")
+                        val upsampled = upsample24kTo48k(msg.pcm24kMono)
+                        playQueue.offer(gen to upsampled)
+                    }
+                }
+                is VoiceProtoCodec.ServerMessage.ClearAudio -> {
+                    bargeIn()
+                    callbacks.onPhase(VoicePhase.INTERRUPTED, "Barge-in (<20 ms flush)")
+                }
+                is VoiceProtoCodec.ServerMessage.UserSpeech -> {
+                    if (msg.text.isNotBlank()) {
+                        callbacks.onUserTranscript(msg.text, !msg.interim)
+                    }
+                }
+                is VoiceProtoCodec.ServerMessage.VoiceTranscript -> {
+                    if (msg.text.isNotBlank()) {
+                        callbacks.onAgentTranscript(msg.text)
+                    }
+                }
+                is VoiceProtoCodec.ServerMessage.Status -> {
+                    val phase = when (msg.state) {
+                        VoiceProtoCodec.SessionState.STARTING, VoiceProtoCodec.SessionState.RETRYING -> VoicePhase.CONNECTING
+                        VoiceProtoCodec.SessionState.LISTENING -> VoicePhase.LISTENING
+                        VoiceProtoCodec.SessionState.STOPPING, VoiceProtoCodec.SessionState.FAILED -> VoicePhase.IDLE
+                        else -> VoicePhase.THINKING
+                    }
+                    callbacks.onPhase(phase, msg.message.ifBlank { msg.state.name })
+                    if (msg.state == VoiceProtoCodec.SessionState.FAILED) {
+                        callbacks.onError(msg.message.ifBlank { "Voice session failed (${msg.failureReason})" })
+                        stopCall()
+                    }
+                }
+                is VoiceProtoCodec.ServerMessage.Event,
+                is VoiceProtoCodec.ServerMessage.AudioTiming -> Unit
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startRecorderThread(preRoll: PreRollRingBuffer, callbacks: VoiceCallCallbacks) {
+        val minBuf = AudioRecord.getMinBufferSize(
+            MIC_SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(MIC_CHUNK_BYTES * 4)
+
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MIC_SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuf,
+        )
+        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+            recorder.release()
+            callbacks.onError("AudioRecord initialization failed")
+            return
+        }
+        audioRecord = recorder
+        val sid = recorder.audioSessionId
+        if (AcousticEchoCanceler.isAvailable()) {
+            aec = AcousticEchoCanceler.create(sid)?.apply { enabled = true }
+        }
+        if (NoiseSuppressor.isAvailable()) {
+            ns = NoiseSuppressor.create(sid)?.apply { enabled = true }
+        }
+        if (AutomaticGainControl.isAvailable()) {
+            agc = AutomaticGainControl.create(sid)?.apply { enabled = false }
+        }
+
+        recorder.startRecording()
+        recordThread = Thread({
+            val buf = ByteArray(MIC_CHUNK_BYTES)
+            while (running.get() && !Thread.currentThread().isInterrupted) {
+                val n = recorder.read(buf, 0, buf.size)
+                if (n <= 0) continue
+                val frame = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
+                if (muted.get()) continue
+                val ws = activeWs.get()
+                if (ws == null) {
+                    preRoll.push(frame)
+                } else {
+                    val encoded = VoiceProtoCodec.encodeMicAudio(frame)
+                    ws.send(encoded.toByteString())
+                }
+            }
+        }, "QuickCode-VoiceMic").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
+    }
+
+    private fun startPlayerThread() {
+        val minBuf = AudioTrack.getMinBufferSize(
+            PLAY_SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(PLAY_SLICE_BYTES * 4)
+
+        val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
@@ -177,112 +361,121 @@ class QuickCodeVoiceEngine(private val context: Context) {
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(24_000)
+                    .setSampleRate(PLAY_SAMPLE_RATE)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .build(),
             )
-            .setBufferSizeInBytes(bytes.size.coerceAtLeast(4800))
-            .build().also {
-                it.play()
-                activeTrack = it
+            .setBufferSizeInBytes(minBuf)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        track.play()
+        audioTrack = track
+
+        playThread = Thread({
+            while (running.get() && !Thread.currentThread().isInterrupted) {
+                val item = runCatching { playQueue.poll(100, TimeUnit.MILLISECONDS) }.getOrNull() ?: continue
+                val (gen, pcm) = item
+                if (gen != playGen.get()) continue
+                var off = 0
+                while (off < pcm.size && gen == playGen.get() && running.get()) {
+                    val chunk = minOf(PLAY_SLICE_BYTES, pcm.size - off)
+                    track.write(pcm, off, chunk)
+                    off += chunk
+                }
             }
-        speakingFlag.set(true)
-        track.write(bytes, 0, bytes.size)
+        }, "QuickCode-VoicePlay").apply {
+            priority = Thread.MAX_PRIORITY
+            start()
+        }
     }
 
-    private fun startDeviceRecognition(
-        onPhase: (VoicePhase) -> Unit,
-        onTranscript: (String, Boolean) -> Unit,
-        onError: (String) -> Unit,
-    ) {
-        mainHandler.post {
-            if (!SpeechRecognizer.isRecognitionAvailable(app)) {
-                onError("Android speech recognition service is unavailable on this device.")
-                onPhase(VoicePhase.IDLE)
-                return@post
+    private fun configureAudioRouting(route: AudioOutputRoute) {
+        val am = audioManager ?: return
+        previousAudioMode = am.mode
+        am.mode = AudioManager.MODE_IN_COMMUNICATION
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wantTypes = when (route) {
+                AudioOutputRoute.SPEAKER -> listOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
+                AudioOutputRoute.EARPIECE -> listOf(AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
+                AudioOutputRoute.BLUETOOTH -> listOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET)
             }
-            val sr = SpeechRecognizer.createSpeechRecognizer(app)
-            recognizer = sr
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) = onPhase(VoicePhase.LISTENING)
-                override fun onBeginningOfSpeech() = Unit
-                override fun onRmsChanged(rmsdB: Float) = Unit
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
-                override fun onEndOfSpeech() = onPhase(VoicePhase.THINKING)
-                override fun onError(error: Int) {
-                    onError("Speech recognizer error ($error)")
-                    onPhase(VoicePhase.IDLE)
-                }
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!text.isNullOrBlank()) onTranscript(text, false)
-                }
-                override fun onResults(results: Bundle?) {
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                    if (text.isNotBlank()) onTranscript(text, true) else onPhase(VoicePhase.IDLE)
-                }
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
-            })
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            val dev = am.availableCommunicationDevices.firstOrNull { it.type in wantTypes }
+            if (dev != null) am.setCommunicationDevice(dev)
+        } else {
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = route == AudioOutputRoute.SPEAKER
+        }
+    }
+
+    private fun restoreAudioRouting() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching { am.clearCommunicationDevice() }
+        }
+        runCatching { am.mode = previousAudioMode }
+    }
+
+    /** Linear 24 kHz -> 48 kHz mono PCM16 upsampler. */
+    private fun upsample24kTo48k(src: ByteArray): ByteArray {
+        val sampleCount = src.size / 2
+        if (sampleCount == 0) return ByteArray(0)
+        val inBuf = ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN)
+        val out = ByteArray(sampleCount * 4)
+        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN)
+        var prev = inBuf.getShort(0).toInt()
+        for (i in 0 until sampleCount) {
+            val cur = inBuf.getShort(i * 2).toInt()
+            val mid = ((prev + cur) / 2).toShort()
+            outBuf.putShort(cur.toShort())
+            val next = if (i + 1 < sampleCount) inBuf.getShort((i + 1) * 2).toInt() else cur
+            outBuf.putShort(((cur + next) / 2).toShort())
+            prev = cur
+            if (i == 0) {
+                outBuf.putShort(0, cur.toShort())
+                outBuf.putShort(2, mid)
             }
-            sr.startListening(intent)
         }
+        return out
     }
 
-    fun speak(text: String, onDone: () -> Unit) {
-        if (!ttsReady || text.isBlank()) {
-            onDone()
-            return
-        }
-        val id = UUID.randomUUID().toString()
-        speakingFlag.set(true)
-        mainHandler.post {
-            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) = Unit
-                override fun onDone(utteranceId: String?) {
-                    speakingFlag.set(false)
-                    onDone()
+    private class PreRollRingBuffer(private val capacityBytes: Int) {
+        private val lock = Any()
+        private val buf = ByteArray(capacityBytes)
+        private var writePos = 0
+        private var filled = 0
+
+        fun push(chunk: ByteArray) {
+            synchronized(lock) {
+                for (b in chunk) {
+                    buf[writePos] = b
+                    writePos = (writePos + 1) % capacityBytes
+                    if (filled < capacityBytes) filled++
                 }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    speakingFlag.set(false)
-                    onDone()
-                }
-            })
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            }
+        }
+
+        fun drain(): ByteArray = synchronized(lock) {
+            if (filled == 0) return@synchronized ByteArray(0)
+            val result = ByteArray(filled)
+            val start = (writePos - filled + capacityBytes) % capacityBytes
+            val firstPart = minOf(filled, capacityBytes - start)
+            System.arraycopy(buf, start, result, 0, firstPart)
+            if (filled > firstPart) {
+                System.arraycopy(buf, 0, result, firstPart, filled - firstPart)
+            }
+            filled = 0
+            writePos = 0
+            result
         }
     }
 
-    /** Instant <20 ms barge-in: mutes/flushes AudioTrack and stops TTS immediately. */
-    fun bargeIn() {
-        speakingFlag.set(false)
-        mainHandler.post { tts?.stop() }
-        runCatching {
-            activeTrack?.pause()
-            activeTrack?.flush()
-        }
-    }
-
-    fun stop() {
-        bargeIn()
-        hubJob?.cancel()
-        hubJob = null
-        releaseTrack()
-        mainHandler.post {
-            recognizer?.destroy()
-            recognizer = null
-        }
-    }
-
-    private fun releaseTrack() {
-        runCatching {
-            activeTrack?.stop()
-            activeTrack?.release()
-        }
-        activeTrack = null
+    private companion object {
+        const val TAG = "QuickCodeLiveVoice"
+        const val MIC_SAMPLE_RATE = 16_000
+        const val PLAY_SAMPLE_RATE = 48_000
+        const val MIC_CHUNK_BYTES = 640 // 20 ms at 16 kHz mono PCM16
+        const val PRE_ROLL_BYTES = 19_200 // 600 ms at 16 kHz mono PCM16
+        const val PLAY_SLICE_BYTES = 1920 // 20 ms at 48 kHz mono PCM16
     }
 }

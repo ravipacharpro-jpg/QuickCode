@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -21,10 +24,26 @@ const (
 	KindDSH         Kind = "dsh"
 )
 
+var AllKinds = []Kind{
+	KindAntigravity,
+	KindOpenCode,
+	KindClaude,
+	KindCodex,
+	KindDSH,
+}
+
 func ValidKind(raw string) (Kind, bool) {
-	switch Kind(raw) {
-	case KindAntigravity, KindOpenCode, KindClaude, KindCodex, KindDSH:
-		return Kind(raw), true
+	switch Kind(strings.ToLower(strings.TrimSpace(raw))) {
+	case KindAntigravity, "agy":
+		return KindAntigravity, true
+	case KindOpenCode:
+		return KindOpenCode, true
+	case KindClaude, "claude-code":
+		return KindClaude, true
+	case KindCodex:
+		return KindCodex, true
+	case KindDSH, "deepseek":
+		return KindDSH, true
 	default:
 		return "", false
 	}
@@ -51,36 +70,227 @@ type Task struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 }
 
+type AgentInfo struct {
+	Kind        Kind   `json:"kind"`
+	DisplayName string `json:"display_name"`
+	Installed   bool   `json:"installed"`
+	BinaryPath  string `json:"binary_path,omitempty"`
+	Version     string `json:"version,omitempty"`
+}
+
 type Runner interface {
 	Run(ctx context.Context, workspace, prompt string) (string, error)
 }
 
 type CLIRunner struct {
 	Binary    string
+	HomeDir   string
 	BuildArgs func(workspace, prompt string) []string
 }
 
+func (c *CLIRunner) Resolve() string {
+	return ResolveBinary(c.HomeDir, c.Binary)
+}
+
 func (c *CLIRunner) Run(ctx context.Context, workspace, prompt string) (string, error) {
-	if strings.TrimSpace(c.Binary) == "" {
-		return "", errors.New("agent binary is not configured")
+	bin := c.Resolve()
+	if bin == "" {
+		return "", fmt.Errorf("%s is not installed yet", c.Binary)
 	}
-	cmd := exec.CommandContext(ctx, c.Binary, c.BuildArgs(workspace, prompt)...)
+	if _, err := os.Stat(workspace); err != nil {
+		_ = os.MkdirAll(workspace, 0o755)
+	}
+	cmd := exec.CommandContext(ctx, bin, c.BuildArgs(workspace, prompt)...)
 	cmd.Dir = workspace
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("%s failed: %s", c.Binary, msg)
+	cmd.Env = BuildRuntimeEnv(c.HomeDir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var outBuf, errBuf cappedBuffer
+	outBuf.limit = 512 << 10
+	errBuf.limit = 256 << 10
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("start %s: %w", bin, err)
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	done := make(chan error, 1)
+	go func() {
+		done <- cmd.Wait()
+	}()
+	select {
+	case <-ctx.Done():
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		<-done
+		return strings.TrimSpace(outBuf.String()), ctx.Err()
+	case err := <-done:
+		out := strings.TrimSpace(outBuf.String())
+		if err != nil {
+			msg := strings.TrimSpace(errBuf.String())
+			if msg == "" {
+				msg = err.Error()
+			}
+			if out != "" {
+				return out, fmt.Errorf("%s failed: %s", filepath.Base(bin), msg)
+			}
+			return "", fmt.Errorf("%s failed: %s", filepath.Base(bin), msg)
+		}
+		if out == "" {
+			out = strings.TrimSpace(errBuf.String())
+		}
+		return out, nil
+	}
+}
+
+type cappedBuffer struct {
+	limit int
+	buf   bytes.Buffer
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.limit <= 0 {
+		return len(p), nil
+	}
+	if b.buf.Len()+len(p) <= b.limit {
+		return b.buf.Write(p)
+	}
+	keep := b.limit - len(p)
+	if keep <= 0 {
+		b.buf.Reset()
+		b.buf.Write(p[len(p)-b.limit:])
+		return len(p), nil
+	}
+	cur := b.buf.Bytes()
+	tail := append([]byte(nil), cur[len(cur)-keep:]...)
+	b.buf.Reset()
+	b.buf.Write(tail)
+	b.buf.Write(p)
+	return len(p), nil
+}
+
+func (b *cappedBuffer) String() string { return b.buf.String() }
+
+func ResolveHomeDir(explicit string) string {
+	if s := strings.TrimSpace(explicit); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(os.Getenv("HOME")); s != "" {
+		return s
+	}
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		return h
+	}
+	return "/root"
+}
+
+func BuildRuntimeEnv(homeDir string) []string {
+	home := ResolveHomeDir(homeDir)
+	extraPath := []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".opencode", "bin"),
+		filepath.Join(home, ".quickcode", "bin"),
+		"/opt/quickcode/node/bin",
+		"/usr/local/sbin",
+		"/usr/local/bin",
+		"/usr/sbin",
+		"/usr/bin",
+		"/sbin",
+		"/bin",
+	}
+	curPath := os.Getenv("PATH")
+	if curPath != "" {
+		extraPath = append(extraPath, curPath)
+	}
+	seen := make(map[string]bool)
+	dedup := make([]string, 0, len(extraPath))
+	for _, p := range extraPath {
+		for _, part := range strings.Split(p, ":") {
+			if part != "" && !seen[part] {
+				seen[part] = true
+				dedup = append(dedup, part)
+			}
+		}
+	}
+
+	env := make([]string, 0, len(os.Environ())+6)
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "PATH=") || strings.HasPrefix(kv, "HOME=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env,
+		"HOME="+home,
+		"PATH="+strings.Join(dedup, ":"),
+		"TERM=xterm-256color",
+	)
+	if os.Getenv("SSL_CERT_FILE") == "" {
+		if _, err := os.Stat("/etc/ssl/certs/ca-certificates.crt"); err == nil {
+			env = append(env, "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt")
+		}
+	}
+	return env
+}
+
+func ResolveBinary(homeDir, nameOrPath string) string {
+	val := strings.TrimSpace(nameOrPath)
+	if val == "" {
+		return ""
+	}
+	if strings.ContainsRune(val, filepath.Separator) {
+		if fi, err := os.Stat(val); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return val
+		}
+		return ""
+	}
+	home := ResolveHomeDir(homeDir)
+	candidates := []string{
+		filepath.Join(home, ".local", "bin", val),
+		filepath.Join(home, ".opencode", "bin", val),
+		filepath.Join(home, ".quickcode", "bin", val),
+		filepath.Join("/opt/quickcode/bin", val),
+		filepath.Join("/usr/local/bin", val),
+		filepath.Join("/usr/bin", val),
+	}
+	for _, cand := range candidates {
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+			return cand
+		}
+	}
+	if found, err := exec.LookPath(val); err == nil {
+		return found
+	}
+	return ""
+}
+
+func ProbeVersion(homeDir, bin string) string {
+	if bin == "" {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	cmd.Env = BuildRuntimeEnv(homeDir)
+	out, err := cmd.CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return ""
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			if len(line) > 80 {
+				line = line[:80]
+			}
+			return line
+		}
+	}
+	return ""
 }
 
 type Registry struct {
 	mu      sync.RWMutex
+	homeDir string
+	bins    map[Kind]string
 	runners map[Kind]Runner
 	tasks   map[string]*Task
 	cancels map[string]context.CancelFunc
@@ -89,27 +299,55 @@ type Registry struct {
 
 func NewRegistry() *Registry {
 	return &Registry{
+		homeDir: ResolveHomeDir(""),
+		bins:    make(map[Kind]string),
 		runners: make(map[Kind]Runner),
 		tasks:   make(map[string]*Task),
 		cancels: make(map[string]context.CancelFunc),
 	}
 }
 
-func NewDefaultRegistry(agyBin, openCodeBin, claudeBin, codexBin, dshBin string) *Registry {
+func NewDefaultRegistry(homeDir, agyBin, openCodeBin, claudeBin, codexBin, dshBin string) *Registry {
 	r := NewRegistry()
-	_ = r.Register(KindAntigravity, &CLIRunner{Binary: pick(agyBin, "agy"), BuildArgs: func(_, p string) []string { return []string{"run", "--non-interactive", p} }})
-	_ = r.Register(KindOpenCode, &CLIRunner{Binary: pick(openCodeBin, "opencode"), BuildArgs: func(_, p string) []string { return []string{"run", p} }})
-	_ = r.Register(KindClaude, &CLIRunner{Binary: pick(claudeBin, "claude"), BuildArgs: func(_, p string) []string { return []string{"-p", p, "--output-format", "stream-json"} }})
-	_ = r.Register(KindCodex, &CLIRunner{Binary: pick(codexBin, "codex"), BuildArgs: func(_, p string) []string { return []string{"exec", p} }})
-	_ = r.Register(KindDSH, &CLIRunner{Binary: pick(dshBin, "dsh"), BuildArgs: func(_, p string) []string { return []string{"run", p} }})
+	r.homeDir = ResolveHomeDir(homeDir)
+	bins := map[Kind]string{
+		KindAntigravity: pick(agyBin, "agy"),
+		KindOpenCode:    pick(openCodeBin, "opencode"),
+		KindClaude:      pick(claudeBin, "claude"),
+		KindCodex:       pick(codexBin, "codex"),
+		KindDSH:         pick(dshBin, "dsh"),
+	}
+	r.bins = bins
+	_ = r.Register(KindAntigravity, &CLIRunner{Binary: bins[KindAntigravity], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"run", "--non-interactive", p} }})
+	_ = r.Register(KindOpenCode, &CLIRunner{Binary: bins[KindOpenCode], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"run", p} }})
+	_ = r.Register(KindClaude, &CLIRunner{Binary: bins[KindClaude], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"-p", p, "--output-format", "text"} }})
+	_ = r.Register(KindCodex, &CLIRunner{Binary: bins[KindCodex], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"exec", p} }})
+	_ = r.Register(KindDSH, &CLIRunner{Binary: bins[KindDSH], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"run", p} }})
 	return r
 }
 
 func pick(v, fallback string) string {
 	if strings.TrimSpace(v) != "" {
-		return v
+		return strings.TrimSpace(v)
 	}
 	return fallback
+}
+
+func displayName(kind Kind) string {
+	switch kind {
+	case KindAntigravity:
+		return "Antigravity CLI (agy)"
+	case KindOpenCode:
+		return "OpenCode CLI"
+	case KindClaude:
+		return "Claude Code"
+	case KindCodex:
+		return "OpenAI Codex CLI"
+	case KindDSH:
+		return "DeepSeek Harness (dsh)"
+	default:
+		return string(kind)
+	}
 }
 
 func (r *Registry) Register(kind Kind, runner Runner) error {
@@ -122,15 +360,17 @@ func (r *Registry) Register(kind Kind, runner Runner) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.runners[kind] = runner
+	if cr, ok := runner.(*CLIRunner); ok {
+		r.bins[kind] = cr.Binary
+	}
 	return nil
 }
 
 func (r *Registry) SupportedKinds() []Kind {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	order := []Kind{KindAntigravity, KindOpenCode, KindClaude, KindCodex, KindDSH}
-	out := make([]Kind, 0, len(order))
-	for _, k := range order {
+	out := make([]Kind, 0, len(AllKinds))
+	for _, k := range AllKinds {
 		if _, ok := r.runners[k]; ok {
 			out = append(out, k)
 		}
@@ -138,12 +378,84 @@ func (r *Registry) SupportedKinds() []Kind {
 	return out
 }
 
+func (r *Registry) Catalog(probeVersions bool) []AgentInfo {
+	r.mu.RLock()
+	home := r.homeDir
+	bins := make(map[Kind]string, len(r.bins))
+	for k, v := range r.bins {
+		bins[k] = v
+	}
+	r.mu.RUnlock()
+
+	out := make([]AgentInfo, 0, len(AllKinds))
+	for _, k := range AllKinds {
+		name := pick(bins[k], string(k))
+		if k == KindAntigravity && name == "antigravity" {
+			name = "agy"
+		}
+		resolved := ResolveBinary(home, name)
+		info := AgentInfo{
+			Kind:        k,
+			DisplayName: displayName(k),
+			Installed:   resolved != "",
+			BinaryPath:  resolved,
+		}
+		if resolved != "" && probeVersions {
+			info.Version = ProbeVersion(home, resolved)
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+func (r *Registry) ExecShell(ctx context.Context, workspace, command string) (string, int, error) {
+	if strings.TrimSpace(command) == "" {
+		return "", 1, errors.New("command cannot be empty")
+	}
+	ws := strings.TrimSpace(workspace)
+	if ws == "" {
+		ws = r.homeDir
+	}
+	_ = os.MkdirAll(ws, 0o755)
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-lc", command)
+	cmd.Dir = ws
+	cmd.Env = BuildRuntimeEnv(r.homeDir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	var out cappedBuffer
+	out.limit = 512 << 10
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	if err := cmd.Start(); err != nil {
+		return "", 1, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-ctx.Done():
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		<-done
+		return strings.TrimSpace(out.String()), 124, ctx.Err()
+	case err := <-done:
+		code := 0
+		if err != nil {
+			code = 1
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				code = exitErr.ExitCode()
+			}
+		}
+		return strings.TrimSpace(out.String()), code, err
+	}
+}
+
 func (r *Registry) Delegate(kind Kind, workspace, prompt string) (*Task, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return nil, errors.New("prompt cannot be empty")
 	}
 	if strings.TrimSpace(workspace) == "" {
-		workspace = "/workspace"
+		workspace = filepath.Join(r.homeDir, "workspace")
 	}
 	r.mu.Lock()
 	runner, ok := r.runners[kind]
@@ -152,8 +464,8 @@ func (r *Registry) Delegate(kind Kind, workspace, prompt string) (*Task, error) 
 		return nil, fmt.Errorf("agent %q not registered", kind)
 	}
 	r.seq++
-	id := fmt.Sprintf("qc-%d", r.seq)
 	now := time.Now().UTC()
+	id := fmt.Sprintf("%s-%d", kind, r.seq)
 	task := &Task{
 		ID:        id,
 		Agent:     kind,
@@ -173,36 +485,36 @@ func (r *Registry) Delegate(kind Kind, workspace, prompt string) (*Task, error) 
 		out, err := runner.Run(ctx, workspace, prompt)
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		delete(r.cancels, id)
-		task.UpdatedAt = time.Now().UTC()
-		if task.Status == StatusStopped {
+		t := r.tasks[id]
+		if t == nil {
+			return
+		}
+		t.UpdatedAt = time.Now().UTC()
+		t.Output = out
+		if t.Status == StatusStopped {
 			return
 		}
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				task.Status = StatusStopped
-			} else {
-				task.Status = StatusFailed
-				task.Error = err.Error()
-			}
+			t.Status = StatusFailed
+			t.Error = err.Error()
 			return
 		}
-		task.Status = StatusCompleted
-		task.Output = out
+		t.Status = StatusCompleted
 	}()
 
-	return r.Get(id)
+	cp := *task
+	return &cp, nil
 }
 
-func (r *Registry) Get(id string) (*Task, error) {
+func (r *Registry) Get(id string) (*Task, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	t, ok := r.tasks[id]
 	if !ok {
-		return nil, fmt.Errorf("task %q not found", id)
+		return nil, false
 	}
 	cp := *t
-	return &cp, nil
+	return &cp, true
 }
 
 func (r *Registry) List() []Task {
@@ -215,33 +527,37 @@ func (r *Registry) List() []Task {
 	return out
 }
 
-func (r *Registry) Stop(id string) error {
+func (r *Registry) Stop(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t, ok := r.tasks[id]
 	if !ok {
-		return fmt.Errorf("task %q not found", id)
+		return false
 	}
 	if cancel, exists := r.cancels[id]; exists {
-		t.Status = StatusStopped
-		t.UpdatedAt = time.Now().UTC()
 		cancel()
 		delete(r.cancels, id)
 	}
-	return nil
+	if t.Status == StatusRunning {
+		t.Status = StatusStopped
+		t.UpdatedAt = time.Now().UTC()
+	}
+	return true
 }
 
 func (r *Registry) StopAll() {
 	r.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(r.cancels))
 	for id, c := range r.cancels {
-		if t, ok := r.tasks[id]; ok {
+		cancels = append(cancels, c)
+		delete(r.cancels, id)
+	}
+	for _, t := range r.tasks {
+		if t.Status == StatusRunning {
 			t.Status = StatusStopped
 			t.UpdatedAt = time.Now().UTC()
 		}
-		cancels = append(cancels, c)
 	}
-	r.cancels = make(map[string]context.CancelFunc)
 	r.mu.Unlock()
 	for _, c := range cancels {
 		c()

@@ -5,15 +5,20 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"quickcode-agentd/pkg/agents"
-	"quickcode-agentd/pkg/channels"
+	"quickcode-agentd/pkg/agyhub"
+	"quickcode-agentd/pkg/installers"
 )
 
 func TestDaemonRoutesAndAuth(t *testing.T) {
-	reg := agents.NewDefaultRegistry("agy", "opencode", "claude", "codex", "dsh")
-	h := newHandler("tok-123", reg, channels.NewBridge(), nil, t.TempDir(), nil)
+	tmp := t.TempDir()
+	reg := agents.NewDefaultRegistry(tmp, "agy", "opencode", "claude", "codex", "dsh")
+	inst := installers.NewManager(tmp, nil)
+	hub := agyhub.NewSupervisor(tmp, tmp, 9999, "tok-123")
+	h := newHandler("tok-123", reg, inst, hub, nil, tmp)
 
 	// Unauthenticated /health succeeds
 	rec := httptest.NewRecorder()
@@ -22,34 +27,41 @@ func TestDaemonRoutesAndAuth(t *testing.T) {
 		t.Fatalf("expected 200 on /health, got %d", rec.Code)
 	}
 
-	// Missing auth rejected
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without bearer token, got %d", rec.Code)
+	// Missing auth rejected on /api/agents and /mcp
+	for _, path := range []string{"/api/agents", "/mcp", "/api/agy/hub/status"} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on %s without bearer token, got %d", path, rec.Code)
+		}
 	}
 
-	// Valid auth lists all 5 agents
+	// Valid auth lists all 5 agents + catalog
 	req := httptest.NewRequest(http.MethodGet, "/api/agents", nil)
 	req.Header.Set("Authorization", "Bearer tok-123")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	var body struct {
-		Agents []agents.Kind `json:"agents"`
+		Agents  []agents.Kind      `json:"agents"`
+		Catalog []agents.AgentInfo `json:"catalog"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode failed: %v", err)
 	}
-	if len(body.Agents) != 5 {
-		t.Fatalf("expected 5 agents, got %v", body.Agents)
+	if len(body.Agents) != 5 || len(body.Catalog) != 5 {
+		t.Fatalf("expected 5 agents and 5 catalog entries, got %d / %d", len(body.Agents), len(body.Catalog))
 	}
 
-	// Channel config works
-	cfgReq := httptest.NewRequest(http.MethodPost, "/api/channels/config", bytes.NewBufferString(`{"webhook_url":"https://example.invalid/hook"}`))
-	cfgReq.Header.Set("Authorization", "Bearer tok-123")
+	// MCP SSE POST negotiation returns text/event-stream frame
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBufferString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	mcpReq.Header.Set("Authorization", "Bearer tok-123")
+	mcpReq.Header.Set("Accept", "application/json, text/event-stream")
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, cfgReq)
+	h.ServeHTTP(rec, mcpReq)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200 configuring channel, got %d", rec.Code)
+		t.Fatalf("expected 200 on /mcp POST, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Header().Get("Content-Type"), "text/event-stream") || !strings.Contains(rec.Body.String(), "agent_delegate") {
+		t.Fatalf("unexpected SSE /mcp response: ct=%q body=%s", rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 }

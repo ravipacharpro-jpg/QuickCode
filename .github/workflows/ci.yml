@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -19,13 +21,14 @@ jobs:
         with:
           go-version-file: agentd/go.mod
       - uses: gradle/actions/setup-gradle@v5
-      - name: Install Android 37.1 platform
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" > /dev/null
-      - name: Go agentd tests & build
+      - name: Install Android SDK components
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null
+      - name: Go agentd tests & cross-compile arm64
         working-directory: agentd
         run: |
           go test -v ./...
-          go build ./...
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../app/src/main/assets/runtime/quickcode-agentd .
+          sha256sum ../app/src/main/assets/runtime/quickcode-agentd | awk '{print $1}' > ../app/src/main/assets/runtime/quickcode-agentd.sha256
       - name: Android unit tests & debug APK
         run: |
           ./gradlew testDebugUnitTest --stacktrace
