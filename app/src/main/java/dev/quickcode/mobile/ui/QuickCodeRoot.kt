@@ -15,7 +15,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -39,7 +41,9 @@ import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.RuntimeStatusUi
 import dev.quickcode.mobile.ui.screens.AgentsScreen
+import dev.quickcode.mobile.ui.screens.BrowserScreen
 import dev.quickcode.mobile.ui.screens.HubScreen
+import dev.quickcode.mobile.ui.screens.PhoneScreen
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 
 @Composable
@@ -126,15 +130,17 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                 containerColor = QuickCodeColors.SurfaceCard,
             ) {
                 QuickCodeTab.entries.forEach { tab ->
-                    val selected = state.tab == tab
                     NavigationBarItem(
-                        selected = selected,
+                        selected = state.tab == tab,
                         onClick = { gateway.dispatch(QuickCodeIntent.SelectTab(tab)) },
                         icon = {
-                            Icon(
-                                imageVector = if (tab == QuickCodeTab.VOICE) Icons.Rounded.GraphicEq else Icons.Rounded.Memory,
-                                contentDescription = tab.label,
-                            )
+                            val icon = when (tab) {
+                                QuickCodeTab.VOICE -> Icons.Rounded.GraphicEq
+                                QuickCodeTab.PHONE -> Icons.Rounded.Smartphone
+                                QuickCodeTab.BROWSER -> Icons.Rounded.Language
+                                QuickCodeTab.AGENTS -> Icons.Rounded.Memory
+                            }
+                            Icon(imageVector = icon, contentDescription = tab.label)
                         },
                         label = { Text(tab.label) },
                     )
@@ -149,6 +155,8 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
         ) {
             when (state.tab) {
                 QuickCodeTab.VOICE -> HubScreen(state = state, dispatch = gateway::dispatch)
+                QuickCodeTab.PHONE -> PhoneScreen(state = state, gateway = gateway, dispatch = gateway::dispatch)
+                QuickCodeTab.BROWSER -> BrowserScreen(state = state, gateway = gateway, dispatch = gateway::dispatch)
                 QuickCodeTab.AGENTS -> AgentsScreen(state = state, dispatch = gateway::dispatch)
             }
         }

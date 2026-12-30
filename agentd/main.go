@@ -26,7 +26,10 @@ import (
 	"quickcode-agentd/pkg/mcp"
 )
 
-const tokenEnvVar = "QUICKCODE_AGENTD_TOKEN"
+const (
+	tokenEnvVar       = "QUICKCODE_AGENTD_TOKEN"
+	bridgeTokenEnvVar = "QUICKCODE_BRIDGE_TOKEN"
+)
 
 type options struct {
 	bind         string
@@ -35,6 +38,7 @@ type options struct {
 	rootDir      string
 	workspace    string
 	manifestPath string
+	bridgeURL    string
 	agyBin       string
 	openCodeBin  string
 	claudeBin    string
@@ -83,7 +87,7 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Handler:           newHandler(token, reg, inst, hub, manifest, opts.rootDir),
+		Handler:           newHandler(token, reg, inst, hub, manifest, opts.rootDir, opts.bridgeURL, os.Getenv(bridgeTokenEnvVar)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -116,8 +120,8 @@ func main() {
 	}
 }
 
-func newHandler(token string, reg *agents.Registry, inst *installers.Manager, hub *agyhub.Supervisor, manifest *bootstrap.Manifest, rootDir string) http.Handler {
-	mcpSrv := mcp.NewServer(reg, manifest, rootDir)
+func newHandler(token string, reg *agents.Registry, inst *installers.Manager, hub *agyhub.Supervisor, manifest *bootstrap.Manifest, rootDir, bridgeURL, bridgeToken string) http.Handler {
+	mcpSrv := mcp.NewServer(reg, manifest, rootDir, bridgeURL, bridgeToken)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -282,6 +286,7 @@ func parseFlags() options {
 	flag.StringVar(&opts.rootDir, "root", "/", "runtime root")
 	flag.StringVar(&opts.workspace, "workspace", "", "default workspace directory")
 	flag.StringVar(&opts.manifestPath, "manifest", "", "runtime manifest path")
+	flag.StringVar(&opts.bridgeURL, "bridge-url", "", "Android loopback host bridge URL")
 	flag.StringVar(&opts.agyBin, "agy-bin", "", "agy path")
 	flag.StringVar(&opts.openCodeBin, "opencode-bin", "", "opencode path")
 	flag.StringVar(&opts.claudeBin, "claude-bin", "", "claude path")

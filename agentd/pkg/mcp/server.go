@@ -1,9 +1,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,22 +17,28 @@ import (
 )
 
 type Server struct {
-	registry *agents.Registry
-	manifest *bootstrap.Manifest
-	rootDir  string
+	registry    *agents.Registry
+	manifest    *bootstrap.Manifest
+	rootDir     string
+	bridgeURL   string
+	bridgeToken string
+	bridgeHTTP  *http.Client
 
 	mu        sync.Mutex
 	sessionID string
 	sseSubs   map[chan string]struct{}
 }
 
-func NewServer(reg *agents.Registry, manifest *bootstrap.Manifest, rootDir string) *Server {
+func NewServer(reg *agents.Registry, manifest *bootstrap.Manifest, rootDir, bridgeURL, bridgeToken string) *Server {
 	return &Server{
-		registry:  reg,
-		manifest:  manifest,
-		rootDir:   rootDir,
-		sessionID: fmt.Sprintf("qc-mcp-%d", time.Now().UnixNano()),
-		sseSubs:   make(map[chan string]struct{}),
+		registry:    reg,
+		manifest:    manifest,
+		rootDir:     rootDir,
+		bridgeURL:   strings.TrimRight(strings.TrimSpace(bridgeURL), "/"),
+		bridgeToken: strings.TrimSpace(bridgeToken),
+		bridgeHTTP:  &http.Client{Timeout: 30 * time.Second},
+		sessionID:   fmt.Sprintf("qc-mcp-%d", time.Now().UnixNano()),
+		sseSubs:     make(map[chan string]struct{}),
 	}
 }
 
@@ -158,7 +167,7 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) rpcResponse {
 			ID:      id,
 			Result: map[string]interface{}{
 				"protocolVersion": "2025-11-25",
-				"serverInfo":      map[string]string{"name": "quickcode-mcp", "version": "1.0.0"},
+				"serverInfo":      map[string]string{"name": "quickcode-mcp", "version": "1.1.0"},
 				"capabilities":    map[string]interface{}{"tools": map[string]bool{"listChanged": true}},
 			},
 		}
@@ -182,7 +191,7 @@ func (s *Server) Handle(ctx context.Context, req rpcRequest) rpcResponse {
 }
 
 func (s *Server) tools() []toolDef {
-	return []toolDef{
+	defs := []toolDef{
 		{
 			Name:        "agent_list",
 			Description: "List all QuickCode coding agents (antigravity, opencode, claude, codex, dsh), their install status, and delegated tasks.",
@@ -237,6 +246,39 @@ func (s *Server) tools() []toolDef {
 			InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
 		},
 	}
+	if s.bridgeURL != "" {
+		defs = append(defs,
+			toolDef{
+				Name:        "phone_dispatch",
+				Description: "Execute a 3-layer phone automation action on Android (internal zero-screenshot API, accessibility Find->Act->Prove, or virtual_screen).",
+				InputSchema: map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"layer":  map[string]interface{}{"type": "string", "enum": []string{"internal", "accessibility", "virtual_screen"}},
+						"action": map[string]interface{}{"type": "string"},
+						"query":  map[string]interface{}{"type": "string"},
+						"index":  map[string]interface{}{"type": "integer"},
+						"text":   map[string]interface{}{"type": "string"},
+					},
+					"required": []string{"layer", "action"},
+				},
+			},
+			toolDef{
+				Name:        "browser_action",
+				Description: "Drive QuickCode built-in Chromium WebView via Android DevTools CDP (navigate, eval, dom, screenshot, click).",
+				InputSchema: map[string]interface{}{
+					"type": "object",
+					"properties": map[string]interface{}{
+						"action":     map[string]interface{}{"type": "string", "enum": []string{"targets", "navigate", "eval", "dom", "screenshot"}},
+						"url":        map[string]interface{}{"type": "string"},
+						"expression": map[string]interface{}{"type": "string"},
+					},
+					"required": []string{"action"},
+				},
+			},
+		)
+	}
+	return defs
 }
 
 func (s *Server) callTool(ctx context.Context, id interface{}, req rpcRequest) rpcResponse {
@@ -320,24 +362,72 @@ func (s *Server) callTool(ctx context.Context, id interface{}, req rpcRequest) r
 			plan, pending = bootstrap.BuildPlan(s.manifest, s.rootDir)
 		}
 		return okToolResult(id, map[string]interface{}{
-			"root_dir":              s.rootDir,
-			"agents":                s.registry.Catalog(true),
-			"plan":                  plan,
+			"root_dir":               s.rootDir,
+			"agents":                 s.registry.Catalog(true),
+			"plan":                   plan,
 			"pending_download_bytes": pending,
+			"bridge_connected":       s.bridgeURL != "",
 		})
+	case "phone_dispatch":
+		raw, err := s.callAndroidBridge(ctx, "/bridge/phone", params.Arguments)
+		if err != nil {
+			return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32000, Message: err.Error()}}
+		}
+		return okToolResultRaw(id, raw)
+	case "browser_action":
+		raw, err := s.callAndroidBridge(ctx, "/bridge/browser", params.Arguments)
+		if err != nil {
+			return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32000, Message: err.Error()}}
+		}
+		return okToolResultRaw(id, raw)
 	default:
 		return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32601, Message: fmt.Sprintf("unknown tool %q", params.Name)}}
 	}
 }
 
+func (s *Server) callAndroidBridge(ctx context.Context, path string, args json.RawMessage) (string, error) {
+	if s.bridgeURL == "" {
+		return "", errors.New("Android host bridge is not configured")
+	}
+	payload := args
+	if len(payload) == 0 {
+		payload = json.RawMessage("{}")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.bridgeURL+path, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if s.bridgeToken != "" {
+		req.Header.Set("Authorization", "Bearer "+s.bridgeToken)
+	}
+	resp, err := s.bridgeHTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("bridge HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return string(body), nil
+}
+
 func okToolResult(id interface{}, v interface{}) rpcResponse {
 	raw, _ := json.Marshal(v)
+	return okToolResultRaw(id, string(raw))
+}
+
+func okToolResultRaw(id interface{}, text string) rpcResponse {
 	return rpcResponse{
 		JSONRPC: "2.0",
 		ID:      id,
 		Result: map[string]interface{}{
 			"content": []map[string]string{
-				{"type": "text", "text": string(raw)},
+				{"type": "text", "text": text},
 			},
 		},
 	}

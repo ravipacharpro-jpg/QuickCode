@@ -1,0 +1,128 @@
+package dev.quickcode.mobile.ui.screens
+
+import android.webkit.WebView
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.quickcode.mobile.data.gateway.QuickCodeGateway
+import dev.quickcode.mobile.domain.QuickCodeIntent
+import dev.quickcode.mobile.domain.QuickCodeSnapshot
+import dev.quickcode.mobile.ui.theme.QuickCodeColors
+
+@Composable
+internal fun BrowserScreen(
+    state: QuickCodeSnapshot,
+    gateway: QuickCodeGateway,
+    dispatch: (QuickCodeIntent) -> Unit,
+) {
+    var urlInput by remember(state.browser.currentUrl) { mutableStateOf(state.browser.currentUrl) }
+    var jsInput by remember { mutableStateOf("document.title") }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(14.dp)) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Chromium WebView + DevTools CDP",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = QuickCodeColors.InkPrimary,
+                    )
+                    Text(
+                        text = state.browser.cdpSocketName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = QuickCodeColors.Cyan,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("URL") },
+                    )
+                    Button(onClick = { dispatch(QuickCodeIntent.BrowserNavigate(urlInput)) }) {
+                        Text("Go")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = jsInput,
+                        onValueChange = { jsInput = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("CDP Runtime.evaluate") },
+                    )
+                    OutlinedButton(onClick = { dispatch(QuickCodeIntent.BrowserEvaluate(jsInput)) }) {
+                        Text("Eval")
+                    }
+                    OutlinedButton(onClick = { dispatch(QuickCodeIntent.BrowserDomSnapshot) }) {
+                        Text("DOM")
+                    }
+                }
+
+                Text(
+                    text = state.browser.lastOutput.take(260),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QuickCodeColors.Emerald,
+                )
+            }
+        }
+
+        Surface(
+            color = QuickCodeColors.SurfaceCard,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).also { wv ->
+                        gateway.browserEngine.configureAndAttach(wv)
+                    }
+                },
+            )
+        }
+    }
+}

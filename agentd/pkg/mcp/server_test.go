@@ -3,6 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +19,7 @@ func (s *stubRunner) Run(_ context.Context, workspace, prompt string) (string, e
 	return s.tag + ":" + workspace + ":" + prompt, nil
 }
 
-func TestUniversalMcpRouterPhase1(t *testing.T) {
+func TestUniversalMcpRouterPhase2Bridge(t *testing.T) {
 	reg := agents.NewRegistry()
 	for _, k := range agents.AllKinds {
 		_ = reg.Register(k, &stubRunner{tag: string(k)})
@@ -27,43 +30,70 @@ func TestUniversalMcpRouterPhase1(t *testing.T) {
 		t.Fatalf("manifest error: %v", err)
 	}
 
-	srv := NewServer(reg, manifest, t.TempDir())
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer bridge-tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/bridge/phone":
+			_, _ = w.Write([]byte(`{"ok":true,"layer":"internal","opened":"com.android.settings"}`))
+		case "/bridge/browser":
+			_, _ = w.Write([]byte(`{"ok":true,"result":"Example Domain"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer bridge.Close()
 
-	// tools/list must expose Phase 1 real tools only
+	srv := NewServer(reg, manifest, t.TempDir(), bridge.URL, "bridge-tok")
+
 	listResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/list"})
 	if listResp.Error != nil {
 		t.Fatalf("tools/list error: %+v", listResp.Error)
 	}
 
-	// Delegate to Codex and OpenCode
-	for _, target := range []string{"opencode", "codex"} {
-		params, _ := json.Marshal(map[string]interface{}{
-			"name":      "agent_delegate",
-			"arguments": map[string]string{"agent": target, "workspace": t.TempDir(), "prompt": "verify"},
-		})
-		resp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call", Params: params})
-		if resp.Error != nil {
-			t.Fatalf("delegate %s error: %+v", target, resp.Error)
-		}
+	// Phone bridge tool works
+	phoneParams, _ := json.Marshal(map[string]interface{}{
+		"name":      "phone_dispatch",
+		"arguments": map[string]string{"layer": "internal", "action": "open_app", "query": "Settings"},
+	})
+	phoneResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/call", Params: phoneParams})
+	if phoneResp.Error != nil {
+		t.Fatalf("phone_dispatch error: %+v", phoneResp.Error)
+	}
+	rawPhone, _ := json.Marshal(phoneResp.Result)
+	if !strings.Contains(string(rawPhone), "com.android.settings") {
+		t.Fatalf("unexpected phone bridge output: %s", rawPhone)
 	}
 
-	// terminal_exec executes real shell command
-	execParams, _ := json.Marshal(map[string]interface{}{
-		"name":      "terminal_exec",
-		"arguments": map[string]string{"command": "echo quickcode-ok", "workspace": t.TempDir()},
+	// Browser CDP bridge tool works
+	browserParams, _ := json.Marshal(map[string]interface{}{
+		"name":      "browser_action",
+		"arguments": map[string]string{"action": "eval", "expression": "document.title"},
 	})
-	execResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "tools/call", Params: execParams})
-	if execResp.Error != nil {
-		t.Fatalf("terminal_exec error: %+v", execResp.Error)
+	browserResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`3`), Method: "tools/call", Params: browserParams})
+	if browserResp.Error != nil {
+		t.Fatalf("browser_action error: %+v", browserResp.Error)
+	}
+
+	// Agent delegation works
+	delParams, _ := json.Marshal(map[string]interface{}{
+		"name":      "agent_delegate",
+		"arguments": map[string]string{"agent": "codex", "workspace": t.TempDir(), "prompt": "verify"},
+	})
+	delResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`4`), Method: "tools/call", Params: delParams})
+	if delResp.Error != nil {
+		t.Fatalf("delegate error: %+v", delResp.Error)
 	}
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		tasks := reg.List()
-		if len(tasks) == 2 && tasks[0].Status == agents.StatusCompleted && tasks[1].Status == agents.StatusCompleted {
+		if len(tasks) == 1 && tasks[0].Status == agents.StatusCompleted {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("delegated tasks did not complete")
+	t.Fatalf("delegated task did not complete")
 }

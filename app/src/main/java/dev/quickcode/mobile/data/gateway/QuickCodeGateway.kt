@@ -2,8 +2,14 @@ package dev.quickcode.mobile.data.gateway
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
+import dev.quickcode.mobile.data.browser.WebViewCdpEngine
+import dev.quickcode.mobile.data.phone.HostMcpBridgeServer
+import dev.quickcode.mobile.data.phone.InternalPhoneEngine
+import dev.quickcode.mobile.data.phone.QuickCodeAccessibilityService
+import dev.quickcode.mobile.data.phone.VirtualScreenManager
 import dev.quickcode.mobile.data.runtime.AgentdEndpoint
 import dev.quickcode.mobile.data.runtime.AgentdSupervisor
 import dev.quickcode.mobile.data.runtime.BootstrapState
@@ -15,6 +21,7 @@ import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AgyHubUiState
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.DelegatedTaskUi
+import dev.quickcode.mobile.domain.InternalPhoneUiState
 import dev.quickcode.mobile.domain.McpToolUi
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
@@ -39,20 +46,30 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Phase-1 Orchestrator wiring:
- * - Zero-manual PRoot Ubuntu 24.04.5 bootstrap (RuntimeBootstrapInstaller)
- * - Persistent quickcode-agentd supervisor with random Bearer token (AgentdSupervisor)
- * - Real CLI installers & Google OAuth + agy --hub lifecycle via agentd HTTP + /mcp SSE/JSON-RPC
- * - Binary Voice.proto full-duplex Live Voice (QuickCodeVoiceEngine)
+ * Unified Phase 1 + Phase 2 Gateway:
+ * - Zero-manual PRoot Ubuntu 24.04.5 + quickcode-agentd + Universal MCP /mcp
+ * - Binary Voice.proto Live Voice (agy --hub /voice/ws)
+ * - Authenticated reverse-bridge into Layer-1 Internal APIs, Layer-2 Accessibility Find->Act->Prove,
+ *   TYPE_ACCESSIBILITY_OVERLAY orb/sheet, VirtualDisplay vscreen, and WebView DevTools CDP.
  */
 internal class QuickCodeGateway(
     context: Context,
     private val installer: RuntimeBootstrapInstaller = RuntimeBootstrapInstaller(context),
     private val voice: QuickCodeVoiceEngine = QuickCodeVoiceEngine(context),
+    val internalPhone: InternalPhoneEngine = InternalPhoneEngine(context),
+    val virtualScreen: VirtualScreenManager = VirtualScreenManager(context),
+    val browserEngine: WebViewCdpEngine = WebViewCdpEngine(),
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val supervisor = AgentdSupervisor(installer, scope)
+    private val hostBridge = HostMcpBridgeServer(internalPhone, virtualScreen, browserEngine)
+    private val bridgePort = hostBridge.ensureStarted()
+    private val supervisor = AgentdSupervisor(
+        installer = installer,
+        scope = scope,
+        bridgeUrl = "http://127.0.0.1:$bridgePort",
+        bridgeToken = hostBridge.token,
+    )
     private val http = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -67,9 +84,14 @@ internal class QuickCodeGateway(
     val snapshot: StateFlow<QuickCodeSnapshot> = _snapshot.asStateFlow()
 
     init {
+        refreshInternalTelemetry()
+        observePhase2Flows()
+        bindOverlayCommands()
         startBootstrapFlow()
         scope.launch { pollDaemonLoop() }
     }
+
+    fun latestVScreenBitmap(): Bitmap? = virtualScreen.latestFrameBitmap()
 
     fun dispatch(intent: QuickCodeIntent) {
         when (intent) {
@@ -107,7 +129,101 @@ internal class QuickCodeGateway(
                 postDaemon("/api/agents/tasks/stop", body)
                 refreshDaemonState(probeVersions = false)
             }
-            is QuickCodeIntent.RefreshAll -> scope.launch { refreshDaemonState(probeVersions = true) }
+            is QuickCodeIntent.RefreshAll -> scope.launch {
+                refreshInternalTelemetry()
+                refreshDaemonState(probeVersions = true)
+            }
+
+            // Phase 2 intents
+            is QuickCodeIntent.LaunchAppByQuery -> {
+                val res = internalPhone.openApp(intent.query)
+                val msg = res.fold(
+                    onSuccess = { "Opened ${it.label} (${it.packageName})" },
+                    onFailure = { "Open failed: ${it.message}" },
+                )
+                _snapshot.update { it.copy(internalPhone = it.internalPhone.copy(lastLaunchResult = msg)) }
+                refreshInternalTelemetry()
+            }
+            is QuickCodeIntent.OpenAccessibilitySettings -> internalPhone.openAccessibilitySettings()
+            is QuickCodeIntent.SetOverlayOrbEnabled -> {
+                QuickCodeAccessibilityService.overlayEnabledPref = intent.enabled
+                QuickCodeAccessibilityService.instance?.setOverlayEnabled(intent.enabled)
+                _snapshot.update { it.copy(accessibility = it.accessibility.copy(overlayVisible = intent.enabled)) }
+            }
+            is QuickCodeIntent.RefreshPhoneScreenTree -> scope.launch {
+                QuickCodeAccessibilityService.instance?.refreshTreeInternal()
+            }
+            is QuickCodeIntent.RunAccessibilityAction -> scope.launch {
+                val svc = QuickCodeAccessibilityService.instance ?: return@launch
+                svc.findActAndProve(
+                    action = intent.action,
+                    targetIndex = intent.index,
+                    query = intent.query,
+                    text = intent.text,
+                )
+            }
+            is QuickCodeIntent.ToggleVirtualScreen -> scope.launch {
+                if (intent.enabled) {
+                    virtualScreen.start()
+                } else {
+                    virtualScreen.stop()
+                }
+            }
+            is QuickCodeIntent.NavigateVirtualScreen -> virtualScreen.navigate(intent.url)
+            is QuickCodeIntent.CaptureVirtualScreenSnapshot -> scope.launch {
+                virtualScreen.captureSnapshotFile()
+                _snapshot.update { it.copy(vscreenSnapshotSeq = it.vscreenSnapshotSeq + 1L) }
+            }
+            is QuickCodeIntent.BrowserNavigate -> browserEngine.navigate(intent.url)
+            is QuickCodeIntent.BrowserEvaluate -> scope.launch { browserEngine.evaluate(intent.expression) }
+            is QuickCodeIntent.BrowserDomSnapshot -> scope.launch { browserEngine.domSnapshot() }
+            is QuickCodeIntent.BrowserCdpScreenshot -> scope.launch { browserEngine.captureScreenshotBase64() }
+        }
+    }
+
+    private fun observePhase2Flows() {
+        scope.launch {
+            QuickCodeAccessibilityService.state.collect { acc ->
+                _snapshot.update { it.copy(accessibility = acc) }
+            }
+        }
+        scope.launch {
+            virtualScreen.state.collect { vs ->
+                _snapshot.update { it.copy(virtualScreen = vs) }
+            }
+        }
+        scope.launch {
+            browserEngine.state.collect { br ->
+                _snapshot.update { it.copy(browser = br) }
+            }
+        }
+    }
+
+    private fun bindOverlayCommands() {
+        QuickCodeAccessibilityService.onOverlayCommand = { cmd ->
+            scope.launch {
+                when {
+                    cmd == "__toggle_voice__" -> toggleVoiceCall()
+                    cmd.startsWith("open ", ignoreCase = true) -> dispatch(QuickCodeIntent.LaunchAppByQuery(cmd.drop(5)))
+                    cmd.equals("back", ignoreCase = true) -> dispatch(QuickCodeIntent.RunAccessibilityAction("back"))
+                    cmd.equals("home", ignoreCase = true) -> dispatch(QuickCodeIntent.RunAccessibilityAction("home"))
+                    else -> sendPrompt(cmd)
+                }
+            }
+        }
+    }
+
+    private fun refreshInternalTelemetry() {
+        val t = internalPhone.telemetryJson()
+        _snapshot.update {
+            it.copy(
+                internalPhone = it.internalPhone.copy(
+                    installedAppsCount = t.optInt("installed_apps_count"),
+                    batteryPct = t.optInt("battery_pct", -1),
+                    network = t.optString("network", ""),
+                    resolution = "${t.optInt("width_px")}x${t.optInt("height_px")}",
+                ),
+            )
         }
     }
 
@@ -176,7 +292,6 @@ internal class QuickCodeGateway(
             }
             refreshDaemonState(probeVersions = true)
             fetchMcpTools()
-            // Zero-manual: auto-install agy CLI once runtime boots if not installed yet
             val agyInstalled = _snapshot.value.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
             if (!agyInstalled && autoProvisionedAgy.compareAndSet(false, true)) {
                 requestInstall(AgentKind.ANTIGRAVITY)

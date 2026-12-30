@@ -1,8 +1,14 @@
 package dev.quickcode.mobile.domain
 
+import dev.quickcode.mobile.data.browser.BrowserUiState
+import dev.quickcode.mobile.data.phone.AccessibilityRuntimeState
+import dev.quickcode.mobile.data.phone.VirtualScreenState
+
 enum class QuickCodeTab(val label: String) {
-    VOICE("Voice Hub"),
-    AGENTS("Agents & Runtime"),
+    VOICE("Voice"),
+    PHONE("Phone"),
+    BROWSER("Browser"),
+    AGENTS("Agents"),
 }
 
 enum class AgentKind(val id: String, val title: String, val subtitle: String) {
@@ -80,7 +86,15 @@ data class McpToolUi(
     val description: String,
 )
 
-data class QuickCodeSnapshot(
+data class InternalPhoneUiState(
+    val installedAppsCount: Int = 0,
+    val batteryPct: Int = -1,
+    val network: String = "",
+    val resolution: String = "",
+    val lastLaunchResult: String = "",
+)
+
+internal data class QuickCodeSnapshot(
     val tab: QuickCodeTab = QuickCodeTab.VOICE,
     val selectedAgent: AgentKind = AgentKind.ANTIGRAVITY,
     val runtime: RuntimeStatusUi = RuntimeStatusUi(),
@@ -94,6 +108,11 @@ data class QuickCodeSnapshot(
     val catalog: List<AgentCatalogItem> = AgentKind.entries.map { AgentCatalogItem(kind = it) },
     val tasks: List<DelegatedTaskUi> = emptyList(),
     val mcpTools: List<McpToolUi> = emptyList(),
+    val internalPhone: InternalPhoneUiState = InternalPhoneUiState(),
+    val accessibility: AccessibilityRuntimeState = AccessibilityRuntimeState(),
+    val virtualScreen: VirtualScreenState = VirtualScreenState(),
+    val vscreenSnapshotSeq: Long = 0L,
+    val browser: BrowserUiState = BrowserUiState(),
 )
 
 sealed interface QuickCodeIntent {
@@ -114,4 +133,23 @@ sealed interface QuickCodeIntent {
     data class SendVoiceOrAgentPrompt(val prompt: String) : QuickCodeIntent
     data class StopTask(val taskId: String) : QuickCodeIntent
     data object RefreshAll : QuickCodeIntent
+
+    // Phase 2 Phone Automation + VirtualDisplay + Browser CDP
+    data class LaunchAppByQuery(val query: String) : QuickCodeIntent
+    data object OpenAccessibilitySettings : QuickCodeIntent
+    data class SetOverlayOrbEnabled(val enabled: Boolean) : QuickCodeIntent
+    data object RefreshPhoneScreenTree : QuickCodeIntent
+    data class RunAccessibilityAction(
+        val action: String,
+        val index: Int? = null,
+        val query: String? = null,
+        val text: String? = null,
+    ) : QuickCodeIntent
+    data class ToggleVirtualScreen(val enabled: Boolean) : QuickCodeIntent
+    data class NavigateVirtualScreen(val url: String) : QuickCodeIntent
+    data object CaptureVirtualScreenSnapshot : QuickCodeIntent
+    data class BrowserNavigate(val url: String) : QuickCodeIntent
+    data class BrowserEvaluate(val expression: String) : QuickCodeIntent
+    data object BrowserDomSnapshot : QuickCodeIntent
+    data object BrowserCdpScreenshot : QuickCodeIntent
 }

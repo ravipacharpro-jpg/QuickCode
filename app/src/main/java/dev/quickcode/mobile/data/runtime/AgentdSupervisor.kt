@@ -34,6 +34,8 @@ internal sealed interface AgentdLifecycle {
 internal class AgentdSupervisor(
     private val installer: RuntimeBootstrapInstaller,
     private val scope: CoroutineScope,
+    private val bridgeUrl: String = "",
+    private val bridgeToken: String = "",
 ) {
     private val layout = installer.layout
     private val startMutex = Mutex()
@@ -80,16 +82,24 @@ internal class AgentdSupervisor(
         installer.dnsCoordinator.syncResolvConf()
 
         val token = generateToken()
+        val guestCmd = buildList {
+            add("/usr/local/bin/quickcode-agentd")
+            add("--bind"); add("127.0.0.1")
+            add("--port"); add("0")
+            add("--home"); add("/root")
+            add("--root"); add("/")
+            add("--workspace"); add("/root/workspace")
+            if (bridgeUrl.isNotBlank()) {
+                add("--bridge-url"); add(bridgeUrl)
+            }
+        }
+        val guestEnv = buildMap {
+            put("QUICKCODE_AGENTD_TOKEN", token)
+            if (bridgeToken.isNotBlank()) put("QUICKCODE_BRIDGE_TOKEN", bridgeToken)
+        }
         val argv = layout.prootCommand(
-            guestCommand = listOf(
-                "/usr/local/bin/quickcode-agentd",
-                "--bind", "127.0.0.1",
-                "--port", "0",
-                "--home", "/root",
-                "--root", "/",
-                "--workspace", "/root/workspace",
-            ),
-            guestEnv = mapOf("QUICKCODE_AGENTD_TOKEN" to token),
+            guestCommand = guestCmd,
+            guestEnv = guestEnv,
         )
 
         val spawned = NativeProcess.start(

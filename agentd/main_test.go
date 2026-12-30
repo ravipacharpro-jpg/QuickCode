@@ -18,7 +18,7 @@ func TestDaemonRoutesAndAuth(t *testing.T) {
 	reg := agents.NewDefaultRegistry(tmp, "agy", "opencode", "claude", "codex", "dsh")
 	inst := installers.NewManager(tmp, nil)
 	hub := agyhub.NewSupervisor(tmp, tmp, 9999, "tok-123")
-	h := newHandler("tok-123", reg, inst, hub, nil, tmp)
+	h := newHandler("tok-123", reg, inst, hub, nil, tmp, "", "")
 
 	// Unauthenticated /health succeeds
 	rec := httptest.NewRecorder()

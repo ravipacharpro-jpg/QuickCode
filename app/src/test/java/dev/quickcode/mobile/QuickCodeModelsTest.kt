@@ -10,8 +10,8 @@ import org.junit.Test
 class QuickCodeModelsTest {
 
     @Test
-    fun phase1ExposesOnlyTwoImplementedTabsAndAllFiveAgents() {
-        assertEquals(2, QuickCodeTab.entries.size)
+    fun phase2ExposesVoicePhoneBrowserAgentsAndAllFiveClis() {
+        assertEquals(4, QuickCodeTab.entries.size)
         assertEquals(5, AgentKind.entries.size)
         val snapshot = QuickCodeSnapshot()
         assertEquals(QuickCodeTab.VOICE, snapshot.tab)
