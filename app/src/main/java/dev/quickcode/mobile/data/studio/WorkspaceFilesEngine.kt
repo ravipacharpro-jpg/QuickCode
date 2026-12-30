@@ -88,9 +88,9 @@ internal class WorkspaceStudioEngine(
         if (!File(rootDir, ".git").isDirectory) {
             return@withContext WorkspaceGitStatus(initialized = false, lastOutput = "Workspace is not a Git repository yet")
         }
-        val branch = runGit("rev-parse --abbrev-ref HEAD").second.trim().ifBlank { "main" }
-        val status = runGit("status --porcelain").second.lines().filter { it.isNotBlank() }
-        val log = runGit("log --oneline -n 12").second.lines().filter { it.isNotBlank() }
+        val branch = runGit("rev-parse", "--abbrev-ref", "HEAD").second.trim().ifBlank { "main" }
+        val status = runGit("status", "--porcelain").second.lines().filter { it.isNotBlank() }
+        val log = runGit("log", "--oneline", "-n", "12").second.lines().filter { it.isNotBlank() }
         WorkspaceGitStatus(
             initialized = true,
             branch = branch,
@@ -101,26 +101,38 @@ internal class WorkspaceStudioEngine(
     }
 
     suspend fun gitInit(): WorkspaceGitStatus = withContext(Dispatchers.IO) {
-        val res = runGit("init -b main && git config user.name QuickCode && git config user.email quickcode@local")
-        inspectGit().copy(lastOutput = res.second.ifBlank { "Initialized Git repository on main" })
+        val initRes = runGit("init", "-b", "main")
+        runGit("config", "user.name", "QuickCode")
+        runGit("config", "user.email", "quickcode@local")
+        inspectGit().copy(lastOutput = initRes.second.ifBlank { "Initialized Git repository on main" })
     }
 
     suspend fun gitCommitAll(message: String): WorkspaceGitStatus = withContext(Dispatchers.IO) {
-        val cleanMsg = message.trim().ifBlank { "Update from QuickCode Studio" }.replace("\"", "'")
-        val res = runGit("add -A && git commit -m \"$cleanMsg\"")
-        inspectGit().copy(lastOutput = res.second.ifBlank { "Commit exit=${res.first}" })
+        val cleanMsg = message.trim().ifBlank { "Update from QuickCode Studio" }
+        val addRes = runGit("add", "-A")
+        if (addRes.first != 0) {
+            return@withContext inspectGit().copy(lastOutput = addRes.second.ifBlank { "git add failed (${addRes.first})" })
+        }
+        val commitRes = runGit("commit", "-m", cleanMsg)
+        inspectGit().copy(lastOutput = commitRes.second.ifBlank { "Commit exit=${commitRes.first}" })
     }
 
     suspend fun gitDiff(): String = withContext(Dispatchers.IO) {
-        val res = runGit("diff && git diff --cached")
-        res.second.ifBlank { "(No uncommitted diff)" }
+        val unstaged = runGit("diff").second
+        val staged = runGit("diff", "--cached").second
+        listOf(unstaged, staged).filter { it.isNotBlank() }.joinToString("\n").ifBlank { "(No uncommitted diff)" }
     }
 
-    private fun runGit(shellArgs: String): Pair<Int, String> {
+    private fun runGit(vararg args: String): Pair<Int, String> {
         val stubPort = installer.dnsCoordinator.ensureStarted()
-        val safeCmd = "cd /root/workspace && git config --global --add safe.directory /root/workspace >/dev/null 2>&1 || true; $shellArgs"
+        val cmd = buildList {
+            add("/usr/bin/git")
+            add("-C"); add("/root/workspace")
+            add("-c"); add("safe.directory=/root/workspace")
+            addAll(args)
+        }
         val proc = NativeProcess.start(
-            installer.layout.prootCommand(listOf("/bin/sh", "-c", safeCmd)),
+            installer.layout.prootCommand(cmd),
             installer.layout.hostEnvironment(stubPort),
             installer.layout.runtimeRoot.absolutePath,
         )
