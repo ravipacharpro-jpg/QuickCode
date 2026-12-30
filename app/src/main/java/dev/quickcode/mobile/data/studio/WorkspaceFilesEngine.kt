@@ -88,9 +88,17 @@ internal class WorkspaceStudioEngine(
         if (!File(rootDir, ".git").isDirectory) {
             return@withContext WorkspaceGitStatus(initialized = false, lastOutput = "Workspace is not a Git repository yet")
         }
-        val branch = runGit("rev-parse", "--abbrev-ref", "HEAD").second.trim().ifBlank { "main" }
-        val status = runGit("status", "--porcelain").second.lines().filter { it.isNotBlank() }
-        val log = runGit("log", "--oneline", "-n", "12").second.lines().filter { it.isNotBlank() }
+        val revRes = runGit("symbolic-ref", "--short", "HEAD")
+        val branch = if (revRes.first == 0 && revRes.second.isNotBlank()) {
+            revRes.second.trim()
+        } else {
+            val headRes = runGit("rev-parse", "--short", "HEAD")
+            if (headRes.first == 0) headRes.second.trim() else "main"
+        }
+        val statusRes = runGit("status", "--porcelain")
+        val status = if (statusRes.first == 0) statusRes.second.lines().filter { it.isNotBlank() } else emptyList()
+        val logRes = runGit("log", "--oneline", "-n", "12")
+        val log = if (logRes.first == 0) logRes.second.lines().filter { it.isNotBlank() } else emptyList()
         WorkspaceGitStatus(
             initialized = true,
             branch = branch,
