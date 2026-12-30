@@ -1,0 +1,135 @@
+package dev.quickcode.mobile.data.studio
+
+import dev.quickcode.mobile.data.runtime.NativeProcess
+import dev.quickcode.mobile.data.runtime.RuntimeBootstrapInstaller
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal data class WorkspaceFileEntry(
+    val relativePath: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+)
+
+internal data class WorkspaceGitStatus(
+    val initialized: Boolean = false,
+    val branch: String = "",
+    val porcelain: List<String> = emptyList(),
+    val logLines: List<String> = emptyList(),
+    val lastOutput: String = "",
+)
+
+/**
+ * Path-traversal-safe File Manager / Editor inside PRoot `/root/workspace`
+ * plus real `/usr/bin/git` CLI operations executed inside Ubuntu PRoot.
+ */
+internal class WorkspaceStudioEngine(
+    private val installer: RuntimeBootstrapInstaller,
+) {
+    val rootDir: File get() = installer.layout.workspaceDir.apply { mkdirs() }
+
+    private fun resolveSafe(relPath: String): File {
+        val base = rootDir.canonicalFile
+        val clean = relPath.trim().trimStart('/')
+        val target = (if (clean.isEmpty()) base else File(base, clean)).canonicalFile
+        if (target != base && !target.path.startsWith(base.path + File.separator)) {
+            throw IOException("Blocked path escape: $relPath")
+        }
+        return target
+    }
+
+    fun listEntries(relDir: String = ""): List<WorkspaceFileEntry> {
+        val dir = resolveSafe(relDir)
+        if (!dir.isDirectory) return emptyList()
+        val basePath = rootDir.canonicalPath
+        return dir.listFiles().orEmpty()
+            .filter { it.name != ".git" }
+            .sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+            .map { f ->
+                val rel = f.canonicalPath.removePrefix(basePath).trimStart(File.separatorChar)
+                WorkspaceFileEntry(
+                    relativePath = rel,
+                    name = f.name,
+                    isDirectory = f.isDirectory,
+                    sizeBytes = if (f.isFile) f.length() else 0L,
+                )
+            }
+    }
+
+    fun readFile(relPath: String): Result<String> = runCatching {
+        val f = resolveSafe(relPath)
+        require(f.isFile) { "Not a file: $relPath" }
+        require(f.length() <= 512 * 1024) { "File too large (>512 KB)" }
+        f.readText(Charsets.UTF_8)
+    }
+
+    fun writeFile(relPath: String, content: String): Result<Unit> = runCatching {
+        val f = resolveSafe(relPath)
+        f.parentFile?.mkdirs()
+        val tmp = File(f.parentFile, ".${f.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(f)) {
+            f.writeText(content, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    fun deleteEntry(relPath: String): Result<Unit> = runCatching {
+        val f = resolveSafe(relPath)
+        require(f != rootDir.canonicalFile) { "Cannot delete workspace root" }
+        check(f.deleteRecursively()) { "Failed to delete $relPath" }
+    }
+
+    suspend fun inspectGit(): WorkspaceGitStatus = withContext(Dispatchers.IO) {
+        if (!installer.isInstalled()) return@withContext WorkspaceGitStatus(lastOutput = "Ubuntu runtime not ready")
+        if (!File(rootDir, ".git").isDirectory) {
+            return@withContext WorkspaceGitStatus(initialized = false, lastOutput = "Workspace is not a Git repository yet")
+        }
+        val branch = runGit("rev-parse --abbrev-ref HEAD").second.trim().ifBlank { "main" }
+        val status = runGit("status --porcelain").second.lines().filter { it.isNotBlank() }
+        val log = runGit("log --oneline -n 12").second.lines().filter { it.isNotBlank() }
+        WorkspaceGitStatus(
+            initialized = true,
+            branch = branch,
+            porcelain = status,
+            logLines = log,
+            lastOutput = "git $branch (${status.size} changed)",
+        )
+    }
+
+    suspend fun gitInit(): WorkspaceGitStatus = withContext(Dispatchers.IO) {
+        val res = runGit("init -b main && git config user.name QuickCode && git config user.email quickcode@local")
+        inspectGit().copy(lastOutput = res.second.ifBlank { "Initialized Git repository on main" })
+    }
+
+    suspend fun gitCommitAll(message: String): WorkspaceGitStatus = withContext(Dispatchers.IO) {
+        val cleanMsg = message.trim().ifBlank { "Update from QuickCode Studio" }.replace("\"", "'")
+        val res = runGit("add -A && git commit -m \"$cleanMsg\"")
+        inspectGit().copy(lastOutput = res.second.ifBlank { "Commit exit=${res.first}" })
+    }
+
+    suspend fun gitDiff(): String = withContext(Dispatchers.IO) {
+        val res = runGit("diff && git diff --cached")
+        res.second.ifBlank { "(No uncommitted diff)" }
+    }
+
+    private fun runGit(shellArgs: String): Pair<Int, String> {
+        val stubPort = installer.dnsCoordinator.ensureStarted()
+        val safeCmd = "cd /root/workspace && git config --global --add safe.directory /root/workspace >/dev/null 2>&1 || true; $shellArgs"
+        val proc = NativeProcess.start(
+            installer.layout.prootCommand(listOf("/bin/sh", "-c", safeCmd)),
+            installer.layout.hostEnvironment(stubPort),
+            installer.layout.runtimeRoot.absolutePath,
+        )
+        return try {
+            val out = proc.output.bufferedReader().use { it.readText() }
+            val code = proc.waitFor()
+            code to out.trim()
+        } finally {
+            proc.destroy()
+        }
+    }
+}

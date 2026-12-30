@@ -7,10 +7,12 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 static char **copy_string_array(JNIEnv *env, jobjectArray array) {
@@ -56,9 +58,9 @@ static void free_string_array(char **array) {
     free(array);
 }
 
-static void close_inherited_descriptors(void) {
+static void close_inherited_descriptors(int keep_fd) {
 #ifdef __NR_close_range
-    if (syscall(__NR_close_range, 3, ~0U, 0) == 0) {
+    if (keep_fd < 3 && syscall(__NR_close_range, 3, ~0U, 0) == 0) {
         return;
     }
 #endif
@@ -68,7 +70,9 @@ static void close_inherited_descriptors(void) {
         highest = limit.rlim_cur < 65536 ? (int)limit.rlim_cur : 65536;
     }
     for (int fd = 3; fd < highest; fd++) {
-        close(fd);
+        if (fd != keep_fd) {
+            close(fd);
+        }
     }
 }
 
@@ -126,7 +130,7 @@ Java_dev_quickcode_mobile_data_runtime_NativeProcess_nativeSpawn(
         close(stdout_pipe[0]);
         close(stdout_pipe[1]);
 
-        close_inherited_descriptors();
+        close_inherited_descriptors(-1);
         prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
 
         if (chdir(cwd) != 0) {
@@ -162,6 +166,110 @@ failure:
     free_string_array(envp);
     free(cwd);
     return NULL;
+}
+
+/** Spawns a child process bound to a real /dev/ptmx pseudo-terminal; returns [pid, ptmFd]. */
+JNIEXPORT jintArray JNICALL
+Java_dev_quickcode_mobile_data_runtime_NativeProcess_nativeSpawnPty(
+        JNIEnv *env, jclass clazz,
+        jobjectArray java_argv, jobjectArray java_env, jstring java_cwd,
+        jint rows, jint cols) {
+    (void)clazz;
+
+    char **argv = copy_string_array(env, java_argv);
+    char **envp = copy_string_array(env, java_env);
+    const char *cwd_chars = (*env)->GetStringUTFChars(env, java_cwd, NULL);
+    char *cwd = cwd_chars != NULL ? strdup(cwd_chars) : NULL;
+    if (cwd_chars != NULL) {
+        (*env)->ReleaseStringUTFChars(env, java_cwd, cwd_chars);
+    }
+
+    if (argv == NULL || envp == NULL || cwd == NULL || argv[0] == NULL) {
+        free_string_array(argv);
+        free_string_array(envp);
+        free(cwd);
+        return NULL;
+    }
+
+    int ptm = open("/dev/ptmx", O_RDWR | O_CLOEXEC);
+    if (ptm < 0) {
+        goto pty_fail;
+    }
+    char pts_name[64];
+    if (grantpt(ptm) != 0 || unlockpt(ptm) != 0 || ptsname_r(ptm, pts_name, sizeof(pts_name)) != 0) {
+        close(ptm);
+        goto pty_fail;
+    }
+
+    struct termios tios;
+    if (tcgetattr(ptm, &tios) == 0) {
+        tios.c_iflag |= IUTF8;
+        tios.c_iflag &= ~(IXON | IXOFF);
+        tcsetattr(ptm, TCSANOW, &tios);
+    }
+
+    struct winsize sz;
+    memset(&sz, 0, sizeof(sz));
+    sz.ws_row = (unsigned short)(rows > 0 ? rows : 32);
+    sz.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+    ioctl(ptm, TIOCSWINSZ, &sz);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(ptm);
+        goto pty_fail;
+    }
+
+    if (pid == 0) {
+        close(ptm);
+        if (setsid() < 0) _exit(70);
+        int pts = open(pts_name, O_RDWR);
+        if (pts < 0) _exit(71);
+        ioctl(pts, TIOCSCTTY, 0);
+        dup2(pts, STDIN_FILENO);
+        dup2(pts, STDOUT_FILENO);
+        dup2(pts, STDERR_FILENO);
+        if (pts > STDERR_FILENO) close(pts);
+
+        close_inherited_descriptors(-1);
+        prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
+        if (chdir(cwd) != 0) _exit(72);
+        execve(argv[0], argv, envp);
+        _exit(errno != 0 ? errno : 73);
+    }
+
+    free_string_array(argv);
+    free_string_array(envp);
+    free(cwd);
+
+    jintArray result = (*env)->NewIntArray(env, 2);
+    if (result == NULL) {
+        close(ptm);
+        killpg(pid, SIGKILL);
+        return NULL;
+    }
+    jint values[2] = {(jint)pid, (jint)ptm};
+    (*env)->SetIntArrayRegion(env, result, 0, 2, values);
+    return result;
+
+pty_fail:
+    free_string_array(argv);
+    free_string_array(envp);
+    free(cwd);
+    return NULL;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_quickcode_mobile_data_runtime_NativeProcess_nativeSetPtyWindowSize(
+        JNIEnv *env, jclass clazz, jint fd, jint rows, jint cols) {
+    (void)env;
+    (void)clazz;
+    if (fd < 0) return;
+    struct winsize sz;
+    memset(&sz, 0, sizeof(sz));
+    sz.ws_row = (unsigned short)(rows > 0 ? rows : 32);
+    sz.ws_col = (unsigned short)(cols > 0 ? cols : 80);
+    ioctl(fd, TIOCSWINSZ, &sz);
 }
 
 JNIEXPORT jint JNICALL

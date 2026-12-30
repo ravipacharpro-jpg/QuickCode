@@ -58,6 +58,7 @@ import dev.quickcode.mobile.domain.DelegatedTaskUi
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.VoicePhase
+import dev.quickcode.mobile.domain.WorkedToolCard
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 
 @Composable
@@ -358,9 +359,64 @@ internal fun HubScreen(
             }
         }
 
-        // 4. Live Delegated Tasks Feed
+        // 4. Collapsible "Worked" Tool Summary Cards
+        items(state.workedCards, key = { it.id }) { card ->
+            WorkedCardRow(
+                card = card,
+                onToggle = { dispatch(QuickCodeIntent.ToggleWorkedCard(card.id)) },
+            )
+        }
+
+        // 5. Live Delegated Tasks Feed
         items(state.tasks, key = { it.id }) { task ->
             TaskCard(task = task, onStop = { dispatch(QuickCodeIntent.StopTask(task.id)) })
+        }
+    }
+}
+
+@Composable
+private fun WorkedCardRow(card: WorkedToolCard, onToggle: () -> Unit) {
+    Surface(
+        color = QuickCodeColors.SurfaceElevated,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Worked ${card.elapsedMs}ms • ${card.toolName}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = QuickCodeColors.Emerald,
+                )
+                Text(
+                    text = "${card.status} ${if (card.expanded) "▲" else "▼"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = QuickCodeColors.InkMuted,
+                )
+            }
+            Text(
+                text = card.title,
+                style = MaterialTheme.typography.bodySmall,
+                color = QuickCodeColors.InkPrimary,
+            )
+            if (card.expanded && card.detail.isNotBlank()) {
+                Text(
+                    text = card.detail.take(800),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QuickCodeColors.InkMuted,
+                )
+            }
         }
     }
 }

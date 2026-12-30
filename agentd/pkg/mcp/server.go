@@ -14,10 +14,12 @@ import (
 
 	"quickcode-agentd/pkg/agents"
 	"quickcode-agentd/pkg/bootstrap"
+	"quickcode-agentd/pkg/channels"
 )
 
 type Server struct {
 	registry    *agents.Registry
+	channels    *channels.Bridge
 	manifest    *bootstrap.Manifest
 	rootDir     string
 	bridgeURL   string
@@ -29,9 +31,10 @@ type Server struct {
 	sseSubs   map[chan string]struct{}
 }
 
-func NewServer(reg *agents.Registry, manifest *bootstrap.Manifest, rootDir, bridgeURL, bridgeToken string) *Server {
+func NewServer(reg *agents.Registry, ch *channels.Bridge, manifest *bootstrap.Manifest, rootDir, bridgeURL, bridgeToken string) *Server {
 	return &Server{
 		registry:    reg,
+		channels:    ch,
 		manifest:    manifest,
 		rootDir:     rootDir,
 		bridgeURL:   strings.TrimRight(strings.TrimSpace(bridgeURL), "/"),
@@ -245,6 +248,18 @@ func (s *Server) tools() []toolDef {
 			Description: "Inspect PRoot runtime components and binary readiness.",
 			InputSchema: map[string]interface{}{"type": "object", "properties": map[string]interface{}{}},
 		},
+		{
+			Name:        "channel_send",
+			Description: "Send an alert or summary message through Telegram Bot API or Webhook.",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"channel": map[string]interface{}{"type": "string", "enum": []string{"telegram", "webhook"}},
+					"text":    map[string]interface{}{"type": "string"},
+				},
+				"required": []string{"channel", "text"},
+			},
+		},
 	}
 	if s.bridgeURL != "" {
 		defs = append(defs,
@@ -368,6 +383,22 @@ func (s *Server) callTool(ctx context.Context, id interface{}, req rpcRequest) r
 			"pending_download_bytes": pending,
 			"bridge_connected":       s.bridgeURL != "",
 		})
+	case "channel_send":
+		if s.channels == nil {
+			return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32000, Message: "channel bridge disabled"}}
+		}
+		var args struct {
+			Channel string `json:"channel"`
+			Text    string `json:"text"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil {
+			return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32602, Message: err.Error()}}
+		}
+		rec, err := s.channels.Send(ctx, args.Channel, args.Text)
+		if err != nil {
+			return rpcResponse{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -32000, Message: err.Error()}}
+		}
+		return okToolResult(id, rec)
 	case "phone_dispatch":
 		raw, err := s.callAndroidBridge(ctx, "/bridge/phone", params.Arguments)
 		if err != nil {

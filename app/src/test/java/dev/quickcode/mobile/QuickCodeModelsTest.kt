@@ -4,14 +4,16 @@ import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.QuickCodeTab
+import dev.quickcode.mobile.domain.StudioSection
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class QuickCodeModelsTest {
 
     @Test
-    fun phase2ExposesVoicePhoneBrowserAgentsAndAllFiveClis() {
-        assertEquals(4, QuickCodeTab.entries.size)
+    fun phase3ExposesFiveTabsFourStudioSectionsAndFiveClis() {
+        assertEquals(5, QuickCodeTab.entries.size)
+        assertEquals(4, StudioSection.entries.size)
         assertEquals(5, AgentKind.entries.size)
         val snapshot = QuickCodeSnapshot()
         assertEquals(QuickCodeTab.VOICE, snapshot.tab)

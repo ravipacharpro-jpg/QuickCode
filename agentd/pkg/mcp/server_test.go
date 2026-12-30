@@ -11,6 +11,7 @@ import (
 
 	"quickcode-agentd/pkg/agents"
 	"quickcode-agentd/pkg/bootstrap"
+	"quickcode-agentd/pkg/channels"
 )
 
 type stubRunner struct{ tag string }
@@ -46,7 +47,9 @@ func TestUniversalMcpRouterPhase2Bridge(t *testing.T) {
 	}))
 	defer bridge.Close()
 
-	srv := NewServer(reg, manifest, t.TempDir(), bridge.URL, "bridge-tok")
+	ch := channels.NewBridge()
+	ch.Configure(channels.Config{WebhookURL: bridge.URL + "/hook"})
+	srv := NewServer(reg, ch, manifest, t.TempDir(), bridge.URL, "bridge-tok")
 
 	listResp := srv.Handle(context.Background(), rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/list"})
 	if listResp.Error != nil {

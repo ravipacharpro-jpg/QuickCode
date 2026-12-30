@@ -10,15 +10,17 @@ import (
 
 	"quickcode-agentd/pkg/agents"
 	"quickcode-agentd/pkg/agyhub"
+	"quickcode-agentd/pkg/channels"
 	"quickcode-agentd/pkg/installers"
 )
 
 func TestDaemonRoutesAndAuth(t *testing.T) {
 	tmp := t.TempDir()
 	reg := agents.NewDefaultRegistry(tmp, "agy", "opencode", "claude", "codex", "dsh")
+	ch := channels.NewBridgeWithHome(tmp)
 	inst := installers.NewManager(tmp, nil)
 	hub := agyhub.NewSupervisor(tmp, tmp, 9999, "tok-123")
-	h := newHandler("tok-123", reg, inst, hub, nil, tmp, "", "")
+	h := newHandler("tok-123", reg, ch, inst, hub, nil, tmp, "", "")
 
 	// Unauthenticated /health succeeds
 	rec := httptest.NewRecorder()

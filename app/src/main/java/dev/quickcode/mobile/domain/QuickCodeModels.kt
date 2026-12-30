@@ -3,12 +3,23 @@ package dev.quickcode.mobile.domain
 import dev.quickcode.mobile.data.browser.BrowserUiState
 import dev.quickcode.mobile.data.phone.AccessibilityRuntimeState
 import dev.quickcode.mobile.data.phone.VirtualScreenState
+import dev.quickcode.mobile.data.studio.PtyTerminalState
+import dev.quickcode.mobile.data.studio.WorkspaceFileEntry
+import dev.quickcode.mobile.data.studio.WorkspaceGitStatus
 
 enum class QuickCodeTab(val label: String) {
     VOICE("Voice"),
     PHONE("Phone"),
     BROWSER("Browser"),
+    STUDIO("Studio"),
     AGENTS("Agents"),
+}
+
+enum class StudioSection(val label: String) {
+    PTY("PTY"),
+    FILES("Files"),
+    GIT("Git"),
+    CHANNELS("Channels"),
 }
 
 enum class AgentKind(val id: String, val title: String, val subtitle: String) {
@@ -86,6 +97,16 @@ data class McpToolUi(
     val description: String,
 )
 
+data class WorkedToolCard(
+    val id: String,
+    val title: String,
+    val toolName: String,
+    val status: String,
+    val elapsedMs: Long,
+    val detail: String,
+    val expanded: Boolean = false,
+)
+
 data class InternalPhoneUiState(
     val installedAppsCount: Int = 0,
     val batteryPct: Int = -1,
@@ -94,8 +115,26 @@ data class InternalPhoneUiState(
     val lastLaunchResult: String = "",
 )
 
+data class ChannelDeliveryUi(
+    val channel: String,
+    val text: String,
+    val delivered: Boolean,
+    val error: String,
+)
+
+data class ChannelBridgeUiState(
+    val telegramConfigured: Boolean = false,
+    val telegramChatId: String = "",
+    val webhookConfigured: Boolean = false,
+    val webhookUrl: String = "",
+    val recentCount: Int = 0,
+    val lastStatus: String = "",
+    val history: List<ChannelDeliveryUi> = emptyList(),
+)
+
 internal data class QuickCodeSnapshot(
     val tab: QuickCodeTab = QuickCodeTab.VOICE,
+    val studioSection: StudioSection = StudioSection.PTY,
     val selectedAgent: AgentKind = AgentKind.ANTIGRAVITY,
     val runtime: RuntimeStatusUi = RuntimeStatusUi(),
     val agyHub: AgyHubUiState = AgyHubUiState(),
@@ -108,15 +147,26 @@ internal data class QuickCodeSnapshot(
     val catalog: List<AgentCatalogItem> = AgentKind.entries.map { AgentCatalogItem(kind = it) },
     val tasks: List<DelegatedTaskUi> = emptyList(),
     val mcpTools: List<McpToolUi> = emptyList(),
+    val workedCards: List<WorkedToolCard> = emptyList(),
     val internalPhone: InternalPhoneUiState = InternalPhoneUiState(),
     val accessibility: AccessibilityRuntimeState = AccessibilityRuntimeState(),
     val virtualScreen: VirtualScreenState = VirtualScreenState(),
     val vscreenSnapshotSeq: Long = 0L,
     val browser: BrowserUiState = BrowserUiState(),
+    val pty: PtyTerminalState = PtyTerminalState(),
+    val currentDir: String = "",
+    val files: List<WorkspaceFileEntry> = emptyList(),
+    val openFilePath: String = "",
+    val openFileContent: String = "",
+    val fileStatus: String = "",
+    val git: WorkspaceGitStatus = WorkspaceGitStatus(),
+    val gitDiffText: String = "",
+    val channels: ChannelBridgeUiState = ChannelBridgeUiState(),
 )
 
 sealed interface QuickCodeIntent {
     data class SelectTab(val tab: QuickCodeTab) : QuickCodeIntent
+    data class SelectStudioSection(val section: StudioSection) : QuickCodeIntent
     data class SelectAgent(val agent: AgentKind) : QuickCodeIntent
     data object RetryBootstrap : QuickCodeIntent
     data object StartAgyInstall : QuickCodeIntent
@@ -132,6 +182,7 @@ sealed interface QuickCodeIntent {
     data class SelectAudioRoute(val route: AudioOutputRoute) : QuickCodeIntent
     data class SendVoiceOrAgentPrompt(val prompt: String) : QuickCodeIntent
     data class StopTask(val taskId: String) : QuickCodeIntent
+    data class ToggleWorkedCard(val id: String) : QuickCodeIntent
     data object RefreshAll : QuickCodeIntent
 
     // Phase 2 Phone Automation + VirtualDisplay + Browser CDP
@@ -152,4 +203,20 @@ sealed interface QuickCodeIntent {
     data class BrowserEvaluate(val expression: String) : QuickCodeIntent
     data object BrowserDomSnapshot : QuickCodeIntent
     data object BrowserCdpScreenshot : QuickCodeIntent
+
+    // Phase 3 PTY, Files, Git, Channels
+    data object StartPtySession : QuickCodeIntent
+    data class SendPtyInput(val line: String) : QuickCodeIntent
+    data object SendPtyCtrlC : QuickCodeIntent
+    data object StopPtySession : QuickCodeIntent
+    data class ListDirectory(val relPath: String) : QuickCodeIntent
+    data class OpenWorkspaceFile(val relPath: String) : QuickCodeIntent
+    data class SaveWorkspaceFile(val relPath: String, val content: String) : QuickCodeIntent
+    data class DeleteWorkspaceFile(val relPath: String) : QuickCodeIntent
+    data object GitRefresh : QuickCodeIntent
+    data object GitInit : QuickCodeIntent
+    data class GitCommitAll(val message: String) : QuickCodeIntent
+    data object GitLoadDiff : QuickCodeIntent
+    data class SaveChannelConfig(val botToken: String, val chatId: String, val webhookUrl: String) : QuickCodeIntent
+    data class SendChannelTest(val channel: String, val text: String) : QuickCodeIntent
 }

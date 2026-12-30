@@ -14,12 +14,16 @@ import dev.quickcode.mobile.data.runtime.AgentdEndpoint
 import dev.quickcode.mobile.data.runtime.AgentdSupervisor
 import dev.quickcode.mobile.data.runtime.BootstrapState
 import dev.quickcode.mobile.data.runtime.RuntimeBootstrapInstaller
+import dev.quickcode.mobile.data.studio.ProotPtyTerminal
+import dev.quickcode.mobile.data.studio.WorkspaceStudioEngine
 import dev.quickcode.mobile.data.voice.QuickCodeVoiceEngine
 import dev.quickcode.mobile.data.voice.VoiceCallCallbacks
 import dev.quickcode.mobile.domain.AgentCatalogItem
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AgyHubUiState
 import dev.quickcode.mobile.domain.BootstrapPhase
+import dev.quickcode.mobile.domain.ChannelBridgeUiState
+import dev.quickcode.mobile.domain.ChannelDeliveryUi
 import dev.quickcode.mobile.domain.DelegatedTaskUi
 import dev.quickcode.mobile.domain.InternalPhoneUiState
 import dev.quickcode.mobile.domain.McpToolUi
@@ -27,8 +31,10 @@ import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.RuntimeStatusUi
 import dev.quickcode.mobile.domain.VoicePhase
+import dev.quickcode.mobile.domain.WorkedToolCard
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,11 +52,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Unified Phase 1 + Phase 2 Gateway:
+ * Full Phase 1 + 2 + 3 Gateway:
  * - Zero-manual PRoot Ubuntu 24.04.5 + quickcode-agentd + Universal MCP /mcp
  * - Binary Voice.proto Live Voice (agy --hub /voice/ws)
- * - Authenticated reverse-bridge into Layer-1 Internal APIs, Layer-2 Accessibility Find->Act->Prove,
- *   TYPE_ACCESSIBILITY_OVERLAY orb/sheet, VirtualDisplay vscreen, and WebView DevTools CDP.
+ * - Layer 1/2/3 Phone Automation + Accessibility Find->Act->Prove + VirtualDisplay + WebView CDP
+ * - Real /dev/ptmx PTY Terminal + Path-Safe File Editor + Git + Telegram/Webhook Channels + Worked Cards
  */
 internal class QuickCodeGateway(
     context: Context,
@@ -62,6 +68,8 @@ internal class QuickCodeGateway(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ptyTerminal = ProotPtyTerminal(installer, scope)
+    private val studioEngine = WorkspaceStudioEngine(installer)
     private val hostBridge = HostMcpBridgeServer(internalPhone, virtualScreen, browserEngine)
     private val bridgePort = hostBridge.ensureStarted()
     private val supervisor = AgentdSupervisor(
@@ -77,6 +85,7 @@ internal class QuickCodeGateway(
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val autoProvisionedAgy = AtomicBoolean(false)
+    private val cardSeq = AtomicLong(0L)
 
     @Volatile private var endpoint: AgentdEndpoint? = null
 
@@ -85,7 +94,8 @@ internal class QuickCodeGateway(
 
     init {
         refreshInternalTelemetry()
-        observePhase2Flows()
+        refreshFiles("")
+        observeFlows()
         bindOverlayCommands()
         startBootstrapFlow()
         scope.launch { pollDaemonLoop() }
@@ -96,6 +106,7 @@ internal class QuickCodeGateway(
     fun dispatch(intent: QuickCodeIntent) {
         when (intent) {
             is QuickCodeIntent.SelectTab -> _snapshot.update { it.copy(tab = intent.tab) }
+            is QuickCodeIntent.SelectStudioSection -> _snapshot.update { it.copy(studioSection = intent.section) }
             is QuickCodeIntent.SelectAgent -> _snapshot.update { it.copy(selectedAgent = intent.agent) }
             is QuickCodeIntent.RetryBootstrap -> startBootstrapFlow()
             is QuickCodeIntent.StartAgyInstall -> scope.launch { requestInstall(AgentKind.ANTIGRAVITY) }
@@ -116,8 +127,11 @@ internal class QuickCodeGateway(
                 _snapshot.update { it.copy(voiceMuted = next) }
             }
             is QuickCodeIntent.BargeInVoice -> {
+                val t0 = System.currentTimeMillis()
                 voice.bargeIn()
+                val elapsed = System.currentTimeMillis() - t0
                 _snapshot.update { it.copy(voicePhase = VoicePhase.INTERRUPTED, voiceStatusText = "Interrupted (<20 ms flush)") }
+                recordWorked("Voice Barge-In", "voice.clear_audio", "Done", elapsed, "Local AudioTrack flushed + playback generation incremented")
             }
             is QuickCodeIntent.SelectAudioRoute -> {
                 voice.selectOutputRoute(intent.route)
@@ -129,19 +143,26 @@ internal class QuickCodeGateway(
                 postDaemon("/api/agents/tasks/stop", body)
                 refreshDaemonState(probeVersions = false)
             }
+            is QuickCodeIntent.ToggleWorkedCard -> _snapshot.update { cur ->
+                cur.copy(workedCards = cur.workedCards.map { if (it.id == intent.id) it.copy(expanded = !it.expanded) else it })
+            }
             is QuickCodeIntent.RefreshAll -> scope.launch {
                 refreshInternalTelemetry()
+                refreshFiles(_snapshot.value.currentDir)
                 refreshDaemonState(probeVersions = true)
             }
 
-            // Phase 2 intents
+            // Phase 2
             is QuickCodeIntent.LaunchAppByQuery -> {
+                val t0 = System.currentTimeMillis()
                 val res = internalPhone.openApp(intent.query)
+                val elapsed = System.currentTimeMillis() - t0
                 val msg = res.fold(
                     onSuccess = { "Opened ${it.label} (${it.packageName})" },
                     onFailure = { "Open failed: ${it.message}" },
                 )
                 _snapshot.update { it.copy(internalPhone = it.internalPhone.copy(lastLaunchResult = msg)) }
+                recordWorked("Open ${intent.query}", "phone.internal.open_app", if (res.isSuccess) "Done" else "Error", elapsed, msg)
                 refreshInternalTelemetry()
             }
             is QuickCodeIntent.OpenAccessibilitySettings -> internalPhone.openAccessibilitySettings()
@@ -155,18 +176,29 @@ internal class QuickCodeGateway(
             }
             is QuickCodeIntent.RunAccessibilityAction -> scope.launch {
                 val svc = QuickCodeAccessibilityService.instance ?: return@launch
-                svc.findActAndProve(
+                val t0 = System.currentTimeMillis()
+                val res = svc.findActAndProve(
                     action = intent.action,
                     targetIndex = intent.index,
                     query = intent.query,
                     text = intent.text,
                 )
+                recordWorked(
+                    "Phone ${intent.action}",
+                    "phone.accessibility.${intent.action}",
+                    if (res.isSuccess) "Proved" else "Blocked",
+                    System.currentTimeMillis() - t0,
+                    res.fold({ it }, { it.message.orEmpty() }),
+                )
             }
             is QuickCodeIntent.ToggleVirtualScreen -> scope.launch {
+                val t0 = System.currentTimeMillis()
                 if (intent.enabled) {
-                    virtualScreen.start()
+                    val res = virtualScreen.start()
+                    recordWorked("Start vscreen", "phone.vscreen.start", if (res.isSuccess) "Active" else "Failed", System.currentTimeMillis() - t0, res.fold({ "displayId=${it.displayId}" }, { it.message.orEmpty() }))
                 } else {
                     virtualScreen.stop()
+                    recordWorked("Stop vscreen", "phone.vscreen.stop", "Done", System.currentTimeMillis() - t0, "Released virtual display")
                 }
             }
             is QuickCodeIntent.NavigateVirtualScreen -> virtualScreen.navigate(intent.url)
@@ -175,28 +207,81 @@ internal class QuickCodeGateway(
                 _snapshot.update { it.copy(vscreenSnapshotSeq = it.vscreenSnapshotSeq + 1L) }
             }
             is QuickCodeIntent.BrowserNavigate -> browserEngine.navigate(intent.url)
-            is QuickCodeIntent.BrowserEvaluate -> scope.launch { browserEngine.evaluate(intent.expression) }
-            is QuickCodeIntent.BrowserDomSnapshot -> scope.launch { browserEngine.domSnapshot() }
+            is QuickCodeIntent.BrowserEvaluate -> scope.launch {
+                val t0 = System.currentTimeMillis()
+                val res = browserEngine.evaluate(intent.expression)
+                recordWorked("CDP Eval", "browser.eval", if (res.isSuccess) "Done" else "Error", System.currentTimeMillis() - t0, res.fold({ it }, { it.message.orEmpty() }))
+            }
+            is QuickCodeIntent.BrowserDomSnapshot -> scope.launch {
+                val t0 = System.currentTimeMillis()
+                val res = browserEngine.domSnapshot()
+                recordWorked("CDP DOM", "browser.dom", if (res.isSuccess) "Done" else "Error", System.currentTimeMillis() - t0, res.fold({ it }, { it.message.orEmpty() }))
+            }
             is QuickCodeIntent.BrowserCdpScreenshot -> scope.launch { browserEngine.captureScreenshotBase64() }
+
+            // Phase 3
+            is QuickCodeIntent.StartPtySession -> scope.launch { ptyTerminal.ensureStarted() }
+            is QuickCodeIntent.SendPtyInput -> ptyTerminal.writeLine(intent.line)
+            is QuickCodeIntent.SendPtyCtrlC -> ptyTerminal.sendCtrlC()
+            is QuickCodeIntent.StopPtySession -> ptyTerminal.stop()
+            is QuickCodeIntent.ListDirectory -> refreshFiles(intent.relPath)
+            is QuickCodeIntent.OpenWorkspaceFile -> {
+                studioEngine.readFile(intent.relPath).fold(
+                    onSuccess = { text ->
+                        _snapshot.update { it.copy(openFilePath = intent.relPath, openFileContent = text, fileStatus = "Opened ${intent.relPath}") }
+                    },
+                    onFailure = { err ->
+                        _snapshot.update { it.copy(fileStatus = "Open failed: ${err.message}") }
+                    },
+                )
+            }
+            is QuickCodeIntent.SaveWorkspaceFile -> {
+                val t0 = System.currentTimeMillis()
+                studioEngine.writeFile(intent.relPath, intent.content).fold(
+                    onSuccess = {
+                        _snapshot.update { it.copy(openFilePath = intent.relPath, openFileContent = intent.content, fileStatus = "Saved ${intent.relPath}") }
+                        refreshFiles(_snapshot.value.currentDir)
+                        recordWorked("Save ${intent.relPath}", "studio.file.write", "Saved", System.currentTimeMillis() - t0, "${intent.content.length} chars")
+                    },
+                    onFailure = { err ->
+                        _snapshot.update { it.copy(fileStatus = "Save error: ${err.message}") }
+                    },
+                )
+            }
+            is QuickCodeIntent.DeleteWorkspaceFile -> {
+                studioEngine.deleteEntry(intent.relPath)
+                refreshFiles(_snapshot.value.currentDir)
+            }
+            is QuickCodeIntent.GitRefresh -> scope.launch {
+                val gs = studioEngine.inspectGit()
+                _snapshot.update { it.copy(git = gs) }
+            }
+            is QuickCodeIntent.GitInit -> scope.launch {
+                val t0 = System.currentTimeMillis()
+                val gs = studioEngine.gitInit()
+                _snapshot.update { it.copy(git = gs) }
+                recordWorked("Git Init", "studio.git.init", "Done", System.currentTimeMillis() - t0, gs.lastOutput)
+            }
+            is QuickCodeIntent.GitCommitAll -> scope.launch {
+                val t0 = System.currentTimeMillis()
+                val gs = studioEngine.gitCommitAll(intent.message)
+                _snapshot.update { it.copy(git = gs) }
+                recordWorked("Git Commit", "studio.git.commit", "Done", System.currentTimeMillis() - t0, gs.lastOutput)
+            }
+            is QuickCodeIntent.GitLoadDiff -> scope.launch {
+                val diff = studioEngine.gitDiff()
+                _snapshot.update { it.copy(gitDiffText = diff) }
+            }
+            is QuickCodeIntent.SaveChannelConfig -> scope.launch { saveChannelConfig(intent.botToken, intent.chatId, intent.webhookUrl) }
+            is QuickCodeIntent.SendChannelTest -> scope.launch { sendChannelTest(intent.channel, intent.text) }
         }
     }
 
-    private fun observePhase2Flows() {
-        scope.launch {
-            QuickCodeAccessibilityService.state.collect { acc ->
-                _snapshot.update { it.copy(accessibility = acc) }
-            }
-        }
-        scope.launch {
-            virtualScreen.state.collect { vs ->
-                _snapshot.update { it.copy(virtualScreen = vs) }
-            }
-        }
-        scope.launch {
-            browserEngine.state.collect { br ->
-                _snapshot.update { it.copy(browser = br) }
-            }
-        }
+    private fun observeFlows() {
+        scope.launch { QuickCodeAccessibilityService.state.collect { acc -> _snapshot.update { it.copy(accessibility = acc) } } }
+        scope.launch { virtualScreen.state.collect { vs -> _snapshot.update { it.copy(virtualScreen = vs) } } }
+        scope.launch { browserEngine.state.collect { br -> _snapshot.update { it.copy(browser = br) } } }
+        scope.launch { ptyTerminal.state.collect { pt -> _snapshot.update { it.copy(pty = pt) } } }
     }
 
     private fun bindOverlayCommands() {
@@ -225,6 +310,23 @@ internal class QuickCodeGateway(
                 ),
             )
         }
+    }
+
+    private fun refreshFiles(relDir: String) {
+        val entries = runCatching { studioEngine.listEntries(relDir) }.getOrDefault(emptyList())
+        _snapshot.update { it.copy(currentDir = relDir, files = entries) }
+    }
+
+    private fun recordWorked(title: String, toolName: String, status: String, elapsedMs: Long, detail: String) {
+        val card = WorkedToolCard(
+            id = "w-${cardSeq.incrementAndGet()}",
+            title = title,
+            toolName = toolName,
+            status = status,
+            elapsedMs = elapsedMs,
+            detail = detail,
+        )
+        _snapshot.update { it.copy(workedCards = (listOf(card) + it.workedCards).take(25)) }
     }
 
     private fun startBootstrapFlow() {
@@ -292,6 +394,8 @@ internal class QuickCodeGateway(
             }
             refreshDaemonState(probeVersions = true)
             fetchMcpTools()
+            val gs = studioEngine.inspectGit()
+            _snapshot.update { it.copy(git = gs) }
             val agyInstalled = _snapshot.value.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
             if (!agyInstalled && autoProvisionedAgy.compareAndSet(false, true)) {
                 requestInstall(AgentKind.ANTIGRAVITY)
@@ -324,6 +428,7 @@ internal class QuickCodeGateway(
             val agentsRaw = getDaemon("/api/agents" + if (probeVersions) "?probe=1" else "")
             val hubRaw = getDaemon("/api/agy/hub/status")
             val loginRaw = getDaemon("/api/agy/auth/login")
+            val channelsRaw = getDaemon("/api/channels/config")
 
             val agentsJson = JSONObject(agentsRaw)
             val catArr = agentsJson.optJSONArray("catalog") ?: JSONArray()
@@ -390,15 +495,68 @@ internal class QuickCodeGateway(
                 lastError = hubJson.optString("last_error", ""),
             )
 
+            val chJson = JSONObject(channelsRaw)
+            val histArr = chJson.optJSONArray("history") ?: JSONArray()
+            val hist = buildList {
+                for (i in 0 until histArr.length()) {
+                    val item = histArr.getJSONObject(i)
+                    add(
+                        ChannelDeliveryUi(
+                            channel = item.optString("channel"),
+                            text = item.optString("text"),
+                            delivered = item.optBoolean("delivered", false),
+                            error = item.optString("error", ""),
+                        ),
+                    )
+                }
+            }.reversed()
+
             _snapshot.update { cur ->
                 cur.copy(
                     agyHub = hubState,
                     catalog = catalog.ifEmpty { cur.catalog },
                     tasks = tasks,
+                    channels = cur.channels.copy(
+                        telegramConfigured = chJson.optBoolean("telegram_configured", false),
+                        telegramChatId = chJson.optString("telegram_chat_id", ""),
+                        webhookConfigured = chJson.optBoolean("webhook_configured", false),
+                        webhookUrl = chJson.optString("webhook_url", ""),
+                        recentCount = chJson.optInt("recent_count", 0),
+                        history = hist,
+                    ),
                 )
             }
         }.onFailure { err ->
             Log.d(TAG, "Daemon refresh error: ${err.message} (${ep.baseUrl})")
+        }
+    }
+
+    private fun saveChannelConfig(botToken: String, chatId: String, webhookUrl: String) {
+        runCatching {
+            val payload = JSONObject()
+                .put("telegram_bot_token", botToken)
+                .put("telegram_chat_id", chatId)
+                .put("webhook_url", webhookUrl)
+                .toString()
+            postDaemon("/api/channels/config", payload)
+            _snapshot.update { it.copy(channels = it.channels.copy(lastStatus = "Channel config saved in agentd")) }
+            refreshDaemonState(probeVersions = false)
+        }.onFailure { err ->
+            _snapshot.update { it.copy(channels = it.channels.copy(lastStatus = "Save error: ${err.message}")) }
+        }
+    }
+
+    private fun sendChannelTest(channel: String, text: String) {
+        val t0 = System.currentTimeMillis()
+        runCatching {
+            val payload = JSONObject().put("channel", channel).put("text", text).toString()
+            val raw = postDaemon("/api/channels/send", payload)
+            _snapshot.update { it.copy(channels = it.channels.copy(lastStatus = "Delivered to $channel")) }
+            recordWorked("Channel $channel", "channel_send", "Delivered", System.currentTimeMillis() - t0, raw)
+            refreshDaemonState(probeVersions = false)
+        }.onFailure { err ->
+            _snapshot.update { it.copy(channels = it.channels.copy(lastStatus = "Delivery error: ${err.message}")) }
+            recordWorked("Channel $channel", "channel_send", "Failed", System.currentTimeMillis() - t0, err.message.orEmpty())
         }
     }
 
@@ -514,6 +672,7 @@ internal class QuickCodeGateway(
             return
         }
         val target = _snapshot.value.selectedAgent
+        val t0 = System.currentTimeMillis()
         val rpc = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", System.currentTimeMillis())
@@ -532,7 +691,8 @@ internal class QuickCodeGateway(
             )
             .toString()
         runCatching {
-            postDaemon("/mcp", rpc)
+            val raw = postDaemon("/mcp", rpc)
+            recordWorked("Delegate -> ${target.id}", "agent_delegate", "Queued", System.currentTimeMillis() - t0, raw)
             refreshDaemonState(probeVersions = false)
         }
     }

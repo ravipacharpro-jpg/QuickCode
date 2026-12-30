@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -44,6 +45,7 @@ import dev.quickcode.mobile.ui.screens.AgentsScreen
 import dev.quickcode.mobile.ui.screens.BrowserScreen
 import dev.quickcode.mobile.ui.screens.HubScreen
 import dev.quickcode.mobile.ui.screens.PhoneScreen
+import dev.quickcode.mobile.ui.screens.StudioScreen
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 
 @Composable
@@ -138,6 +140,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                                 QuickCodeTab.VOICE -> Icons.Rounded.GraphicEq
                                 QuickCodeTab.PHONE -> Icons.Rounded.Smartphone
                                 QuickCodeTab.BROWSER -> Icons.Rounded.Language
+                                QuickCodeTab.STUDIO -> Icons.Rounded.Terminal
                                 QuickCodeTab.AGENTS -> Icons.Rounded.Memory
                             }
                             Icon(imageVector = icon, contentDescription = tab.label)
@@ -157,6 +160,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                 QuickCodeTab.VOICE -> HubScreen(state = state, dispatch = gateway::dispatch)
                 QuickCodeTab.PHONE -> PhoneScreen(state = state, gateway = gateway, dispatch = gateway::dispatch)
                 QuickCodeTab.BROWSER -> BrowserScreen(state = state, gateway = gateway, dispatch = gateway::dispatch)
+                QuickCodeTab.STUDIO -> StudioScreen(state = state, dispatch = gateway::dispatch)
                 QuickCodeTab.AGENTS -> AgentsScreen(state = state, dispatch = gateway::dispatch)
             }
         }

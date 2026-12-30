@@ -22,6 +22,7 @@ import (
 	"quickcode-agentd/pkg/agents"
 	"quickcode-agentd/pkg/agyhub"
 	"quickcode-agentd/pkg/bootstrap"
+	"quickcode-agentd/pkg/channels"
 	"quickcode-agentd/pkg/installers"
 	"quickcode-agentd/pkg/mcp"
 )
@@ -69,6 +70,7 @@ func main() {
 	listenPort := ln.Addr().(*net.TCPAddr).Port
 
 	reg := agents.NewDefaultRegistry(home, opts.agyBin, opts.openCodeBin, opts.claudeBin, opts.codexBin, opts.dshBin)
+	ch := channels.NewBridgeWithHome(home)
 	hub := agyhub.NewSupervisor(home, ws, listenPort, token)
 	_ = hub.WriteMCPConfigs()
 	inst := installers.NewManager(home, func(kind agents.Kind) {
@@ -87,7 +89,7 @@ func main() {
 	}
 
 	srv := &http.Server{
-		Handler:           newHandler(token, reg, inst, hub, manifest, opts.rootDir, opts.bridgeURL, os.Getenv(bridgeTokenEnvVar)),
+		Handler:           newHandler(token, reg, ch, inst, hub, manifest, opts.rootDir, opts.bridgeURL, os.Getenv(bridgeTokenEnvVar)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -120,8 +122,8 @@ func main() {
 	}
 }
 
-func newHandler(token string, reg *agents.Registry, inst *installers.Manager, hub *agyhub.Supervisor, manifest *bootstrap.Manifest, rootDir, bridgeURL, bridgeToken string) http.Handler {
-	mcpSrv := mcp.NewServer(reg, manifest, rootDir, bridgeURL, bridgeToken)
+func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, inst *installers.Manager, hub *agyhub.Supervisor, manifest *bootstrap.Manifest, rootDir, bridgeURL, bridgeToken string) http.Handler {
+	mcpSrv := mcp.NewServer(reg, ch, manifest, rootDir, bridgeURL, bridgeToken)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -273,6 +275,45 @@ func newHandler(token string, reg *agents.Registry, inst *installers.Manager, hu
 		}
 		hub.Logout()
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	// Phase 3 Telegram & Webhook Channel Bridge routes
+	mux.HandleFunc("/api/channels/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, ch.Status())
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var cfg channels.Config
+		if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		ch.Configure(cfg)
+		writeJSON(w, http.StatusOK, ch.Status())
+	})
+	mux.HandleFunc("/api/channels/send", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Channel string `json:"channel"`
+			Text    string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		rec, err := ch.Send(r.Context(), body.Channel, body.Text)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "record": rec, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "record": rec, "status": ch.Status()})
 	})
 
 	return withAuth(token, mux)
