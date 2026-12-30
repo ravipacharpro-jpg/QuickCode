@@ -65,7 +65,12 @@ internal class RuntimeBootstrapInstaller(
 
         if (isInstalled()) {
             dnsCoordinator.syncResolvConf()
+            configureGuestFiles()
             ensureBundledAgentd()
+            if (!File(layout.rootfs, "usr/bin/git").exists()) {
+                emit(BootstrapState.Installing("Completing ca-certificates, xz-utils & git"))
+                ensureGuestEssentials()
+            }
             val rel = runCatching { probeRelease() }.getOrNull()
             if (!rel.isNullOrBlank()) {
                 emit(BootstrapState.Ready(rel, layout.guestAgentdFile.isFile))
@@ -294,6 +299,10 @@ internal class RuntimeBootstrapInstaller(
         File(layout.rootfs, "root/.local/bin").mkdirs()
         File(layout.rootfs, "tmp").mkdirs()
         File(layout.rootfs, "etc/hosts").writeText("127.0.0.1 localhost\n::1 localhost\n")
+        File(layout.rootfs, "etc/dpkg/dpkg.cfg.d").apply { mkdirs() }
+            .resolve("quickcode-unsafe-io")
+            .writeText("force-unsafe-io\n")
+        File(layout.rootfs, "etc/gitconfig").writeText("[core]\n\tcreateObject = rename\n")
         installAndroidCertsFallback()
     }
 
@@ -322,16 +331,20 @@ internal class RuntimeBootstrapInstaller(
     }
 
     private fun ensureGuestEssentials() {
-        runGuestSync(
+        val res = runGuestSync(
             listOf(
                 "/bin/sh",
                 "-c",
                 "export DEBIAN_FRONTEND=noninteractive; " +
                     "if ! command -v xz >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1 || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then " +
-                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates xz-utils git curl >/dev/null 2>&1 || true; " +
+                    "dpkg --configure -a || true; " +
+                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates xz-utils git curl; " +
                     "fi",
             ),
         )
+        if (res.first != 0) {
+            android.util.Log.w("QuickCodeBootstrap", "ensureGuestEssentials exit=${res.first}: ${res.second.takeLast(500)}")
+        }
     }
 
     private fun probeRelease(): String? {

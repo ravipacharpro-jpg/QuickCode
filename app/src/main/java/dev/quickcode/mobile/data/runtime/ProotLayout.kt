@@ -34,7 +34,6 @@ internal class ProotLayout(context: Context) {
         return buildMap {
             put("PROOT_LOADER", prootLoader.absolutePath)
             put("PROOT_TMP_DIR", tmpDir.absolutePath)
-            put("PROOT_L2S_DIR", File(runtimeRoot, "l2s").apply { mkdirs() }.absolutePath)
             put("LD_LIBRARY_PATH", nativeLibDir.absolutePath)
             put("PROOT_VERBOSE", "-1")
             if (dnsStubPort > 0) {
