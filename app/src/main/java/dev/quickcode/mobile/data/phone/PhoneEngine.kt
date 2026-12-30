@@ -32,7 +32,7 @@ class PhoneEngine(private val context: Context) {
         val resolved = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
         return resolved.mapNotNull { info ->
             val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-            val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+            val label = info.loadLabel(pm).toString().trim().ifEmpty { pkg }
             label to pkg
         }.distinctBy { it.second }.sortedBy { it.first.lowercase() }
     }
