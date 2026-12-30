@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">QuickCode</string>
+    <string name="accessibility_service_label">QuickCode Smart Automation</string>
+    <string name="accessibility_service_description">Lets QuickCode inspect active UI controls, verify taps/typing with Find-Act-Prove, and display its floating QuickCode mini-orb only when you request automation.</string>
+</resources>

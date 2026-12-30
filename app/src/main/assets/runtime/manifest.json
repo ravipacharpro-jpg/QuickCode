@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "arch": "arm64-v8a",
+  "components": [
+    {
+      "id": "quickcode-agentd",
+      "display_name": "QuickCode Supervisor & Universal MCP",
+      "version": "0.2.0",
+      "arch": "arm64-v8a",
+      "marker_file": "bin/quickcode-agentd",
+      "required": true
+    },
+    {
+      "id": "agy-cli",
+      "display_name": "Antigravity CLI & Zero-API Voice Hub",
+      "version": "latest",
+      "arch": "arm64-v8a",
+      "marker_file": "bin/agy",
+      "required": true
+    },
+    {
+      "id": "opencode-cli",
+      "display_name": "OpenCode CLI",
+      "version": "latest",
+      "arch": "arm64-v8a",
+      "marker_file": "bin/opencode",
+      "required": true
+    },
+    {
+      "id": "claude-cli",
+      "display_name": "Claude Code CLI",
+      "version": "latest",
+      "arch": "arm64-v8a",
+      "marker_file": "bin/claude",
+      "required": false
+    },
+    {
+      "id": "codex-cli",
+      "display_name": "OpenAI Codex CLI",
+      "version": "latest",
+      "arch": "arm64-v8a",
+      "marker_file": "bin/codex",
+      "required": false
+    },
+    {
+      "id": "dsh-cli",
+      "display_name": "DeepSeek Harness CLI",
+      "version": "latest",
+      "arch": "arm64-v8a",
+      "marker_file": "bin/dsh",
+      "required": false
+    }
+  ]
+}

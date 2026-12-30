@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentd/go.mod
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Go agentd tests & build
+        working-directory: agentd
+        run: |
+          go test -v ./...
+          go build ./...
+      - name: Android unit tests & debug APK
+        run: |
+          ./gradlew testDebugUnitTest --stacktrace
+          ./gradlew :app:assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quickcode-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 7
