@@ -29,7 +29,7 @@ internal class InternalPhoneEngine(context: Context) {
         return resolved
             .mapNotNull { info ->
                 val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                val label = info.loadLabel(pm)?.toString().orEmpty().ifBlank { pkg }
+                val label = info.loadLabel(pm).toString().ifBlank { pkg }
                 InstalledAppEntry(packageName = pkg, label = label)
             }
             .distinctBy { it.packageName }

@@ -60,7 +60,6 @@ internal class WebViewCdpEngine {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
             useWideViewPort = true
             loadWithOverviewMode = true
         }
@@ -128,11 +127,60 @@ internal class WebViewCdpEngine {
     }
 
     suspend fun captureScreenshotBase64(): Result<String> = withContext(Dispatchers.IO) {
-        callFirstPageMethod("Page.captureScreenshot", JSONObject().put("format", "png")).map { res ->
-            val b64 = res.optString("data", "")
-            _state.value = _state.value.copy(lastOutput = "Captured PNG screenshot via CDP (${b64.length} base64 chars)")
-            b64
+        val cdpRes = runCatching {
+            val targets = listTargets()
+            val curUrl = _state.value.currentUrl
+            val pageId = (0 until targets.length())
+                .map { targets.getJSONObject(it) }
+                .firstOrNull { it.optString("type") == "page" && it.optString("url") == curUrl }
+                ?.optString("id")
+                ?: (0 until targets.length())
+                    .map { targets.getJSONObject(it) }
+                    .firstOrNull { it.optString("type") == "page" }
+                    ?.optString("id")
+                ?: ""
+            require(pageId.isNotBlank()) { "No WebView CDP target open" }
+            val session = CdpProtocolClient.connect(pageId)
+            try {
+                runCatching { session.command("Page.enable") }
+                session.command("Page.captureScreenshot", JSONObject().put("format", "png"))
+            } finally {
+                session.close()
+            }
         }
+        val cdpData = cdpRes.getOrNull()?.optString("data", "").orEmpty()
+        if (cdpData.isNotEmpty()) {
+            _state.value = _state.value.copy(lastOutput = "Captured PNG screenshot via CDP (${cdpData.length} base64 chars)")
+            return@withContext Result.success(cdpData)
+        }
+        val fallback = captureWebViewCanvasBase64()
+        if (fallback != null) {
+            _state.value = _state.value.copy(lastOutput = "Captured PNG screenshot via WebView surface (${fallback.length} base64 chars)")
+            return@withContext Result.success(fallback)
+        }
+        cdpRes.map { "" }
+    }
+
+    private fun captureWebViewCanvasBase64(): String? {
+        val wv = attachedWebView ?: return null
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var encoded: String? = null
+        mainHandler.post {
+            runCatching {
+                val w = wv.width.coerceAtLeast(720)
+                val h = wv.height.coerceAtLeast(900)
+                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                wv.draw(canvas)
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 85, out)
+                bmp.recycle()
+                encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            }
+            latch.countDown()
+        }
+        latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        return encoded
     }
 
     private suspend fun callFirstPageMethod(method: String, params: JSONObject): Result<JSONObject> = runCatching {
