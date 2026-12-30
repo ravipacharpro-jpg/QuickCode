@@ -19,6 +19,8 @@ jobs:
         with:
           go-version-file: agentd/go.mod
       - uses: gradle/actions/setup-gradle@v5
+      - name: Install Android 37.1 platform
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.1" > /dev/null
       - name: Go agentd tests & build
         working-directory: agentd
         run: |
