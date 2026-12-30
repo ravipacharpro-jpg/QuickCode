@@ -75,17 +75,13 @@ private fun PtySection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
     }
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = if (state.pty.running) "PRoot /dev/ptmx bash LIVE" else "PTY stopped",
                 style = MaterialTheme.typography.titleSmall,
                 color = if (state.pty.running) QuickCodeColors.Emerald else QuickCodeColors.Amber,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.StartPtySession) }) { Text("Start") }
                 OutlinedButton(enabled = state.pty.running, onClick = { dispatch(QuickCodeIntent.SendPtyCtrlC) }) { Text("Ctrl+C") }
                 OutlinedButton(enabled = state.pty.running, onClick = { dispatch(QuickCodeIntent.StopPtySession) }) { Text("Kill") }
