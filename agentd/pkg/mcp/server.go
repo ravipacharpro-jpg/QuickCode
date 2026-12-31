@@ -265,7 +265,7 @@ func (s *Server) tools() []toolDef {
 		defs = append(defs,
 			toolDef{
 				Name:        "phone_dispatch",
-				Description: "Execute a 3-layer phone automation action on Android (internal zero-screenshot API, accessibility Find->Act->Prove, or virtual_screen).",
+				Description: "Execute a 3-layer phone automation action on Android. internal actions: telemetry, list_apps, open_app, open_url, web_search, open_settings; accessibility actions: read_tree, click, long_tap, tap_xy, type, type_submit, enter, back, home, recents, notifications, quick_settings, scroll_up, scroll_down, scroll_left, scroll_right; virtual_screen: start, stop, navigate, tap, eval, snapshot.",
 				InputSchema: map[string]interface{}{
 					"type": "object",
 					"properties": map[string]interface{}{

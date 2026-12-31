@@ -7,13 +7,19 @@ import java.util.Locale
 
 internal sealed interface VoiceAction {
     data class OpenApp(val query: String) : VoiceAction
+    data class OpenUrl(val url: String) : VoiceAction
+    data class WebSearch(val query: String) : VoiceAction
+    data class DialNumber(val number: String) : VoiceAction
+    data class OpenSettings(val section: String) : VoiceAction
     data class PhoneNav(val action: String) : VoiceAction
     data class Scroll(val direction: String) : VoiceAction
     data class TapText(val query: String) : VoiceAction
+    data class LongTap(val query: String) : VoiceAction
     data class TapAt(val x: Float, val y: Float) : VoiceAction
-    data class TypeText(val query: String?, val text: String) : VoiceAction
+    data class TypeText(val query: String?, val text: String, val submit: Boolean = false) : VoiceAction
     data class SwitchTab(val tab: String) : VoiceAction
     data class ExecShell(val command: String) : VoiceAction
+    data object Enter : VoiceAction
     data object ReadScreen : VoiceAction
     data class DelegateCoding(val prompt: String) : VoiceAction
     data class DelegateStructuredTask(
@@ -85,7 +91,7 @@ internal class VoiceActionRouter {
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
         )
         private val actionTagRegex = Regex(
-            """\[ACTION:(open_app|nav|scroll|tap|tap_xy|type|read_screen|switch_tab|shell|exec|delegate)\|([^\]]*)\]""",
+            """\[ACTION:(open_app|open_url|search|dial|settings|nav|scroll|tap|long_tap|tap_xy|type|type_submit|enter|read_screen|switch_tab|shell|exec|delegate)\|([^\]]*)\]""",
             RegexOption.IGNORE_CASE,
         )
         private val incompleteTagTailRegex = Regex("""\[(?:ACTION|DELEGATE_TASK|/DELEGATE_TASK)[^\]]*$""", RegexOption.IGNORE_CASE)
@@ -102,10 +108,22 @@ internal class VoiceActionRouter {
                     return VoiceAction.PhoneNav("home")
                 lower in setOf("open recents", "recents", "recent apps") ->
                     return VoiceAction.PhoneNav("recents")
+                lower in setOf("notifications", "open notifications", "notification kholo") ->
+                    return VoiceAction.PhoneNav("notifications")
+                lower in setOf("quick settings", "open quick settings", "control center", "quick settings kholo") ->
+                    return VoiceAction.PhoneNav("quick_settings")
                 lower in setOf("scroll down", "niche scroll karo", "neeche scroll karo", "neeche jao", "niche karo") ->
                     return VoiceAction.Scroll("scroll_down")
                 lower in setOf("scroll up", "upar scroll karo", "oopar scroll karo", "upar jao") ->
                     return VoiceAction.Scroll("scroll_up")
+                lower in setOf("scroll left", "swipe left", "left swipe karo", "baayein jao") ->
+                    return VoiceAction.Scroll("scroll_left")
+                lower in setOf("scroll right", "swipe right", "right swipe karo", "daayein jao") ->
+                    return VoiceAction.Scroll("scroll_right")
+                lower in setOf("wifi settings kholo", "open wifi settings", "wifi kholo") ->
+                    return VoiceAction.OpenSettings("wifi")
+                lower in setOf("bluetooth settings kholo", "open bluetooth settings", "bluetooth kholo") ->
+                    return VoiceAction.OpenSettings("bluetooth")
                 lower in setOf("what is on screen", "what's on screen", "read screen", "screen padho", "screen pe kya hai", "screen check karo") ->
                     return VoiceAction.ReadScreen
                 lower in setOf("open phone tab", "phone tab kholo", "phone tab") ->
@@ -187,11 +205,18 @@ internal class VoiceActionRouter {
                 val arg = m.groupValues[2].trim()
                 val action = when (kind) {
                     "open_app" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.OpenApp(it) }
+                    "open_url" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.OpenUrl(it) }
+                    "search" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.WebSearch(it) }
+                    "dial" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.DialNumber(it) }
+                    "settings" -> VoiceAction.OpenSettings(arg.ifBlank { "all" })
                     "nav" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.PhoneNav(it) }
                     "scroll" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.Scroll(it) }
                     "tap" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.TapText(it) }
+                    "long_tap" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.LongTap(it) }
                     "tap_xy" -> parseTapAt(arg)
-                    "type" -> parseTypeArg(arg)
+                    "type" -> parseTypeArg(arg, submit = false)
+                    "type_submit" -> parseTypeArg(arg, submit = true)
+                    "enter" -> VoiceAction.Enter
                     "read_screen" -> VoiceAction.ReadScreen
                     "switch_tab" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.SwitchTab(it) }
                     "shell", "exec" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.ExecShell(it) }
@@ -344,15 +369,15 @@ internal class VoiceActionRouter {
             return if (parts.size >= 2) VoiceAction.TapAt(parts[0], parts[1]) else null
         }
 
-        private fun parseTypeArg(raw: String): VoiceAction.TypeText? {
+        private fun parseTypeArg(raw: String, submit: Boolean = false): VoiceAction.TypeText? {
             if (raw.isBlank()) return null
             val idx = raw.indexOf('|')
             return if (idx >= 0) {
                 val field = raw.substring(0, idx).trim().ifBlank { null }
                 val value = raw.substring(idx + 1).trim()
-                if (value.isNotEmpty()) VoiceAction.TypeText(field, value) else null
+                if (value.isNotEmpty()) VoiceAction.TypeText(field, value, submit = submit) else null
             } else {
-                VoiceAction.TypeText(query = null, text = raw.trim())
+                VoiceAction.TypeText(query = null, text = raw.trim(), submit = submit)
             }
         }
 

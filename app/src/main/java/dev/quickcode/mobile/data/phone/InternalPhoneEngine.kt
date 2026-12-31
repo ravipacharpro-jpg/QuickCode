@@ -42,11 +42,23 @@ internal class InternalPhoneEngine(context: Context) {
         val clean = queryOrPkg.trim()
         if (clean.isEmpty()) return Result.failure(IllegalArgumentException("App query cannot be empty"))
 
+        val lower = clean.lowercase()
+        val aliases = when {
+            lower in setOf("gallery", "photos", "album") -> listOf("photos", "gallery", "album")
+            lower in setOf("browser", "internet", "web") -> listOf("chrome", "browser", "brave", "firefox", "opera", "edge")
+            lower in setOf("store", "play store", "playstore") -> listOf("play store", "vending")
+            lower in setOf("files", "file manager", "my files") -> listOf("files", "file manager", "my files")
+            lower in setOf("phone", "dialer", "call") -> listOf("phone", "dialer", "contacts")
+            lower in setOf("sms", "messages", "message") -> listOf("messages", "messaging", "sms")
+            else -> listOf(clean)
+        }
+
         val apps = listLaunchableApps()
         val match = apps.firstOrNull { it.packageName.equals(clean, ignoreCase = true) }
             ?: apps.firstOrNull { it.label.equals(clean, ignoreCase = true) }
-            ?: apps.firstOrNull {
-                it.label.contains(clean, ignoreCase = true) || it.packageName.contains(clean, ignoreCase = true)
+            ?: aliases.firstNotNullOfOrNull { q ->
+                apps.firstOrNull { it.label.equals(q, ignoreCase = true) }
+                    ?: apps.firstOrNull { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
             }
             ?: return Result.failure(IllegalStateException("No installed launcher app matched \"$clean\""))
 
@@ -57,6 +69,54 @@ internal class InternalPhoneEngine(context: Context) {
         return runCatching {
             appContext.startActivity(launch)
             match
+        }
+    }
+
+    fun openUrl(rawUrl: String): Result<String> {
+        val clean = rawUrl.trim()
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("URL cannot be empty"))
+        val normalized = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
+        return runCatching {
+            appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            normalized
+        }
+    }
+
+    fun webSearch(query: String): Result<String> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Search query cannot be empty"))
+        val url = "https://www.google.com/search?q=${Uri.encode(clean)}"
+        return runCatching {
+            appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            clean
+        }
+    }
+
+    fun dialNumber(number: String): Result<String> {
+        val clean = number.trim().replace(Regex("[^0-9+*#-]"), "")
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("Phone number required"))
+        return runCatching {
+            appContext.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$clean")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            clean
+        }
+    }
+
+    fun openSettingsSection(section: String): Result<String> {
+        val action = when (section.trim().lowercase()) {
+            "wifi", "wi-fi", "internet" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth", "bt" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "display", "brightness", "screen" -> Settings.ACTION_DISPLAY_SETTINGS
+            "sound", "volume", "audio" -> Settings.ACTION_SOUND_SETTINGS
+            "location", "gps" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            "battery", "power" -> Intent.ACTION_POWER_USAGE_SUMMARY
+            "apps", "applications" -> Settings.ACTION_APPLICATION_SETTINGS
+            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            "developer", "adb", "wireless" -> Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        return runCatching {
+            appContext.startActivity(Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            section.ifBlank { "settings" }
         }
     }
 

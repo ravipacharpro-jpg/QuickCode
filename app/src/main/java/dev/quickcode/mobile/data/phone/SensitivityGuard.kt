@@ -42,8 +42,9 @@ internal object SensitivityGuard {
     )
     private val passwordKeywords = listOf(
         "enter password", "current password", "new password", "passcode",
-        "2-step verification", "authenticator code", "otp",
+        "2-step verification", "authenticator code",
     )
+    private val otpWordRegex = Regex("""\b(?:otp|one-time password|verification code)\b""")
     private val permissionPackages = setOf(
         "com.google.android.permissioncontroller",
         "com.android.permissioncontroller",
@@ -89,6 +90,12 @@ internal object SensitivityGuard {
                     reason = "Credential screen detected (\"$kw\"); handed over to user.",
                 )
             }
+        }
+        if (otpWordRegex.containsMatchIn(combinedText)) {
+            return HandoffCheckResult(
+                category = HandoffCategory.PASSWORD,
+                reason = "OTP verification screen detected; handed over to user.",
+            )
         }
         return null
     }

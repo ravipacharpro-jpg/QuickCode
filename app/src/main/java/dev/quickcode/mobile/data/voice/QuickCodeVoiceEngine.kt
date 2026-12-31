@@ -434,8 +434,11 @@ internal class QuickCodeVoiceEngine(context: Context) {
         recordThread = Thread({
             val buf = ByteArray(MIC_CHUNK_BYTES)
             while (running.get() && !Thread.currentThread().isInterrupted) {
-                val n = recorder.read(buf, 0, buf.size)
-                if (n <= 0) continue
+                val n = runCatching { recorder.read(buf, 0, buf.size) }.getOrDefault(-1)
+                if (n <= 0) {
+                    runCatching { Thread.sleep(20) }
+                    continue
+                }
                 val frame = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
                 if (muted.get()) continue
                 val ws = activeWs.get()

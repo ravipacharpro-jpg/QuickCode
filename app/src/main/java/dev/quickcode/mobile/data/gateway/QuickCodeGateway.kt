@@ -1465,19 +1465,85 @@ internal class QuickCodeGateway(
     }
 
     private fun notifyVoiceActionResult(summary: String) {
-        if (voice.isRunning) {
-            voice.sendTypedTurn("[ACTION_RESULT] $summary")
-            voice.sendSetupUpdate(QuickCodeVoicePersona.buildInstructions(buildVoiceContext()))
+        if (!voice.isRunning) return
+        voice.sendSetupUpdate(QuickCodeVoicePersona.buildInstructions(buildVoiceContext()))
+        val acc = QuickCodeAccessibilityService.state.value
+        val screenSuffix = if (acc.connected && !acc.inSelfApp && acc.nodes.isNotEmpty()) {
+            val digest = VoiceActionRouter.formatCompactScreenDigest(acc.nodes)
+            if (digest.isNotBlank()) " | Visible screen (${acc.foregroundPackage}): $digest" else ""
+        } else {
+            ""
         }
+        voice.sendTypedTurn("[ACTION_RESULT] $summary$screenSuffix")
+    }
+
+    private suspend fun awaitExternalScreenAndDigest(expectedPkg: String? = null): String {
+        val svc = QuickCodeAccessibilityService.instance ?: return ""
+        val deadline = System.currentTimeMillis() + 1200L
+        while (System.currentTimeMillis() < deadline) {
+            val st = QuickCodeAccessibilityService.state.value
+            if (!st.inSelfApp && (expectedPkg == null || st.foregroundPackage == expectedPkg) && st.foregroundPackage.isNotBlank()) {
+                delay(220)
+                break
+            }
+            delay(150)
+        }
+        val nodes = svc.refreshTreeInternal()
+        return VoiceActionRouter.formatCompactScreenDigest(nodes)
     }
 
     private suspend fun executeVoiceAction(action: VoiceAction) {
         when (action) {
             is VoiceAction.OpenApp -> {
                 val res = internalPhone.openApp(action.query)
+                val openedPkg = res.getOrNull()?.packageName
+                val screenHint = if (res.isSuccess) awaitExternalScreenAndDigest(openedPkg) else ""
                 val summary = res.fold(
-                    onSuccess = { "Opened ${it.label} (${it.packageName})" },
+                    onSuccess = {
+                        val extra = if (screenHint.isNotBlank()) " · Ready on screen" else ""
+                        "Opened ${it.label} (${it.packageName})$extra"
+                    },
                     onFailure = { "Could not open ${action.query}: ${it.message}" },
+                )
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
+            }
+            is VoiceAction.OpenUrl -> {
+                val res = internalPhone.openUrl(action.url)
+                if (res.isSuccess) awaitExternalScreenAndDigest()
+                val summary = res.fold(
+                    onSuccess = { "Opened URL: $it" },
+                    onFailure = { "Open URL failed: ${it.message}" },
+                )
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
+            }
+            is VoiceAction.WebSearch -> {
+                val res = internalPhone.webSearch(action.query)
+                if (res.isSuccess) awaitExternalScreenAndDigest()
+                val summary = res.fold(
+                    onSuccess = { "Searched web for: $it" },
+                    onFailure = { "Web search failed: ${it.message}" },
+                )
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
+            }
+            is VoiceAction.DialNumber -> {
+                val res = internalPhone.dialNumber(action.number)
+                if (res.isSuccess) awaitExternalScreenAndDigest()
+                val summary = res.fold(
+                    onSuccess = { "Opened Dialer for $it" },
+                    onFailure = { "Dial failed: ${it.message}" },
+                )
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
+            }
+            is VoiceAction.OpenSettings -> {
+                val res = internalPhone.openSettingsSection(action.section)
+                if (res.isSuccess) awaitExternalScreenAndDigest()
+                val summary = res.fold(
+                    onSuccess = { "Opened Settings (${it})" },
+                    onFailure = { "Settings failed: ${it.message}" },
                 )
                 appendSystemActionMessage(summary, ok = res.isSuccess)
                 notifyVoiceActionResult(summary)
@@ -1560,6 +1626,33 @@ internal class QuickCodeGateway(
                 appendSystemActionMessage(summary, ok = res.isSuccess)
                 notifyVoiceActionResult(summary)
             }
+            is VoiceAction.LongTap -> {
+                val svc = QuickCodeAccessibilityService.instance
+                if (svc == null) {
+                    val err = "Accessibility off — cannot long-press '${action.query}'"
+                    appendSystemActionMessage(err, ok = false)
+                    notifyVoiceActionResult(err)
+                    return
+                }
+                val (idx, q) = VoiceActionRouter.parseTargetIndex(action.query)
+                val res = svc.findActAndProve(action = "long_tap", targetIndex = idx, query = q)
+                val summary = res.fold({ "Long-pressed '${action.query}': $it" }, { it.message ?: "Long-press failed" })
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
+            }
+            is VoiceAction.Enter -> {
+                val svc = QuickCodeAccessibilityService.instance
+                if (svc == null) {
+                    val err = "Accessibility off — cannot press Enter"
+                    appendSystemActionMessage(err, ok = false)
+                    notifyVoiceActionResult(err)
+                    return
+                }
+                val res = svc.findActAndProve(action = "enter")
+                val summary = res.fold({ "Pressed Enter/Search: $it" }, { it.message ?: "Enter failed" })
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
+            }
             is VoiceAction.TapAt -> {
                 val svc = QuickCodeAccessibilityService.instance
                 if (svc == null) {
@@ -1583,9 +1676,10 @@ internal class QuickCodeGateway(
                     return
                 }
                 val (idx, q) = VoiceActionRouter.parseTargetIndex(action.query)
-                val res = svc.findActAndProve(action = "type", targetIndex = idx, query = q, text = action.text)
+                val actName = if (action.submit) "type_submit" else "type"
+                val res = svc.findActAndProve(action = actName, targetIndex = idx, query = q, text = action.text)
                 val targetDesc = action.query?.let { "'$it'" } ?: "active field"
-                val summary = res.fold({ "Updated $targetDesc -> \"${action.text}\"" }, { it.message ?: "Type failed" })
+                val summary = res.fold({ "Updated $targetDesc -> \"${action.text}\"${if (action.submit) " (submitted)" else ""}" }, { it.message ?: "Type failed" })
                 appendSystemActionMessage(summary, ok = res.isSuccess)
                 notifyVoiceActionResult(summary)
             }
@@ -1815,6 +1909,35 @@ internal class QuickCodeGateway(
         val clean = prompt.trim()
         val attachments = _snapshot.value.pendingAttachments
         if (clean.isEmpty() && attachments.isEmpty()) return
+
+        if (clean.startsWith("/shell ", ignoreCase = true) || clean.startsWith("!", ignoreCase = false)) {
+            val rawCmd = if (clean.startsWith("!")) clean.drop(1).trim() else clean.drop(7).trim()
+            if (rawCmd.isNotEmpty()) {
+                val ts = nowHhMm()
+                _snapshot.update { cur ->
+                    val userMsg = ChatMessageUi(nextMsgId(), ChatRole.USER, "You", clean, ts, "sent")
+                    cur.copy(chatMessages = (cur.chatMessages + userMsg).takeLast(120))
+                }
+                val ws = _snapshot.value.currentDir.trim().trimStart('/').let {
+                    if (it.isEmpty()) "/root/workspace" else "/root/workspace/$it"
+                }
+                val res = runCatching {
+                    val body = JSONObject().put("workspace", ws).put("command", rawCmd).toString()
+                    val raw = postDaemon("/api/shell/exec", body)
+                    val obj = JSONObject(raw)
+                    obj.optInt("exit_code", 0) to obj.optString("output", raw).trim()
+                }
+                res.fold(
+                    onSuccess = { (code, out) ->
+                        appendSystemActionMessage("```sh\n\$ $rawCmd\n${out.ifBlank { "(exit $code)" }}\n```", ok = code == 0)
+                    },
+                    onFailure = { err ->
+                        appendSystemActionMessage("Shell error: ${err.message}", ok = false)
+                    },
+                )
+                return
+            }
+        }
 
         val displayUserText = buildString {
             if (!taskTitleOverride.isNullOrBlank()) {

@@ -1,5 +1,6 @@
 package dev.quickcode.mobile
 
+import dev.quickcode.mobile.data.phone.SensitivityGuard
 import dev.quickcode.mobile.data.phone.UiNodeSnapshot
 import dev.quickcode.mobile.data.gateway.PersistedQuickCodeState
 import dev.quickcode.mobile.data.gateway.QuickCodeStateStore
@@ -141,6 +142,27 @@ class QuickCodeModelsTest {
         assertEquals(listOf(VoiceAction.TapAt(360f, 820f)), tapAt)
         val shellActs = router.routeModelDirective("Checking [ACTION:shell|which opencode && ls]", nowMs = 3500L)
         assertEquals(listOf(VoiceAction.ExecShell("which opencode && ls")), shellActs)
+        val phoneActs = router.routeModelDirective(
+            "Acting [ACTION:type_submit|Search|lofi music] [ACTION:settings|wifi] [ACTION:open_url|https://example.com] [ACTION:enter|now]",
+            nowMs = 4000L,
+        )
+        assertEquals(
+            listOf(
+                VoiceAction.TypeText("Search", "lofi music", submit = true),
+                VoiceAction.OpenSettings("wifi"),
+                VoiceAction.OpenUrl("https://example.com"),
+                VoiceAction.Enter,
+            ),
+            phoneActs,
+        )
+        assertEquals(VoiceAction.PhoneNav("quick_settings"), router.routeUserUtterance("quick settings kholo", nowMs = 4500L))
+        assertEquals(VoiceAction.Scroll("scroll_left"), router.routeUserUtterance("swipe left", nowMs = 5000L))
+
+        // SensitivityGuard must NOT false-positive on words like hotspot/laptop containing "otp"
+        val hotspotNode = listOf(UiNodeSnapshot(0, "Mobile Hotspot", "id/hs", "TextView", "com.android.settings", "[0,0][100,50]", true, false, false, false, false))
+        assertNull(SensitivityGuard.detectScreenHandoff("com.android.settings", hotspotNode))
+        val realOtpNode = listOf(UiNodeSnapshot(0, "Enter OTP", "id/otp", "EditText", "com.bank.app", "[0,0][100,50]", true, true, false, false, false))
+        assertTrue(SensitivityGuard.detectScreenHandoff("com.bank.app", realOtpNode) != null)
         // Repeating same directive after cooldown works again cleanly
         assertEquals(listOf(VoiceAction.TapAt(360f, 820f)), router.routeModelDirective("Again [ACTION:tap_xy|360,820]", nowMs = 9000L))
         assertEquals(VoiceAction.SwitchTab("phone"), router.routeUserUtterance("phone tab kholo", nowMs = 10000L))

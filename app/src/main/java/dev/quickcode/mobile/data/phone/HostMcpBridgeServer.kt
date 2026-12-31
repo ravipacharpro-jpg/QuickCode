@@ -128,6 +128,18 @@ internal class HostMcpBridgeServer(
                         onFailure = { 400 to JSONObject().put("ok", false).put("error", it.message).toString() },
                     )
                 }
+                "open_url" -> internalPhone.openUrl(args.optString("query")).fold(
+                    onSuccess = { 200 to JSONObject().put("ok", true).put("url", it).toString() },
+                    onFailure = { 400 to JSONObject().put("ok", false).put("error", it.message).toString() },
+                )
+                "web_search" -> internalPhone.webSearch(args.optString("query")).fold(
+                    onSuccess = { 200 to JSONObject().put("ok", true).put("searched", it).toString() },
+                    onFailure = { 400 to JSONObject().put("ok", false).put("error", it.message).toString() },
+                )
+                "open_settings" -> internalPhone.openSettingsSection(args.optString("query")).fold(
+                    onSuccess = { 200 to JSONObject().put("ok", true).put("settings", it).toString() },
+                    onFailure = { 400 to JSONObject().put("ok", false).put("error", it.message).toString() },
+                )
                 else -> 200 to internalPhone.telemetryJson().put("ok", true).toString()
             }
             "accessibility" -> {
