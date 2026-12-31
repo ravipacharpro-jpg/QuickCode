@@ -17,11 +17,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Smartphone
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,6 +44,7 @@ import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.RuntimeStatusUi
+import dev.quickcode.mobile.domain.VoicePhase
 import dev.quickcode.mobile.ui.screens.AgentsScreen
 import dev.quickcode.mobile.ui.screens.BrowserScreen
 import dev.quickcode.mobile.ui.screens.HubScreen
@@ -51,6 +52,7 @@ import dev.quickcode.mobile.ui.screens.PhoneScreen
 import dev.quickcode.mobile.ui.screens.StudioScreen
 import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
+import dev.quickcode.mobile.ui.theme.QuickCodeSpace
 
 @Composable
 internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
@@ -67,44 +69,40 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                     .fillMaxWidth()
                     .background(QuickCodeColors.Obsidian)
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "QuickCode",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = QuickCodeColors.InkPrimary,
-                        )
-                        Text(
-                            text = if (state.runtime.phase == BootstrapPhase.READY) {
-                                "${state.runtime.releaseName} • agentd :${state.runtime.agentdPort}"
-                            } else {
-                                state.runtime.message
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = QuickCodeColors.InkMuted,
-                            maxLines = 1,
-                        )
-                    }
+                    Text(
+                        text = state.tab.label.let { if (it == "Chat") "QuickCode" else it },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = QuickCodeColors.InkPrimary,
+                    )
 
-                    val dotColor = when (state.runtime.phase) {
-                        BootstrapPhase.READY -> QuickCodeColors.Accent
-                        BootstrapPhase.FAILED -> QuickCodeColors.Coral
+                    val inCall = state.voicePhase != VoicePhase.IDLE
+                    val dotColor = when {
+                        inCall -> QuickCodeColors.Cyan
+                        state.runtime.phase == BootstrapPhase.READY -> QuickCodeColors.Accent
+                        state.runtime.phase == BootstrapPhase.FAILED -> QuickCodeColors.Coral
                         else -> QuickCodeColors.Amber
+                    }
+                    val statusLabel = when {
+                        inCall -> "Live Voice"
+                        state.runtime.phase == BootstrapPhase.READY -> "Ready"
+                        state.runtime.phase == BootstrapPhase.FAILED -> "Error"
+                        else -> "Starting"
                     }
                     Surface(
                         color = QuickCodeColors.SurfaceCard,
-                        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.45f)),
+                        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.35f)),
                         shape = RoundedCornerShape(999.dp),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -115,15 +113,13 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                                     .background(dotColor),
                             )
                             Text(
-                                text = state.runtime.phase.name,
+                                text = statusLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = dotColor,
                             )
                         }
                     }
                 }
-
-                HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.6f), thickness = 1.dp)
 
                 if (state.runtime.phase != BootstrapPhase.READY) {
                     BootstrapBanner(
@@ -140,33 +136,33 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                     .background(QuickCodeColors.Obsidian)
                     .navigationBarsPadding(),
             ) {
-                HorizontalDivider(color = QuickCodeColors.SurfaceBorder, thickness = 1.dp)
+                HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.7f), thickness = 1.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(64.dp)
-                        .padding(horizontal = 6.dp),
+                        .height(60.dp)
+                        .padding(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     QuickCodeTab.entries.forEach { tab ->
                         val selected = state.tab == tab
                         val icon = when (tab) {
-                            QuickCodeTab.VOICE -> Icons.Rounded.GraphicEq
+                            QuickCodeTab.VOICE -> Icons.Rounded.ChatBubbleOutline
                             QuickCodeTab.PHONE -> Icons.Rounded.Smartphone
                             QuickCodeTab.BROWSER -> Icons.Rounded.Language
-                            QuickCodeTab.STUDIO -> Icons.Rounded.Terminal
-                            QuickCodeTab.AGENTS -> Icons.Rounded.Memory
+                            QuickCodeTab.STUDIO -> Icons.Rounded.FolderOpen
+                            QuickCodeTab.AGENTS -> Icons.Rounded.AutoAwesome
                         }
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (selected) QuickCodeColors.AccentDim else Color.Transparent)
+                                .background(if (selected) QuickCodeColors.AccentDim.copy(alpha = 0.85f) else Color.Transparent)
                                 .clickable { gateway.dispatch(QuickCodeIntent.SelectTab(tab)) }
-                                .padding(vertical = 8.dp),
+                                .padding(vertical = 7.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Icon(
                                 imageVector = icon,
@@ -177,7 +173,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                             Text(
                                 text = tab.label,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
                             )
                         }
@@ -223,7 +219,7 @@ private fun BootstrapBanner(runtime: RuntimeStatusUi, onRetry: () -> Unit) {
                     color = QuickCodeColors.Coral,
                 )
                 Button(onClick = onRetry) {
-                    Text("Retry Auto-Bootstrap")
+                    Text("Retry Setup")
                 }
             } else {
                 Text(

@@ -8,18 +8,18 @@ import dev.quickcode.mobile.data.studio.WorkspaceFileEntry
 import dev.quickcode.mobile.data.studio.WorkspaceGitStatus
 
 enum class QuickCodeTab(val label: String) {
-    VOICE("Voice"),
+    VOICE("Chat"),
     PHONE("Phone"),
     BROWSER("Browser"),
-    STUDIO("Studio"),
+    STUDIO("Files"),
     AGENTS("Agents"),
 }
 
 enum class StudioSection(val label: String) {
-    PTY("PTY"),
     FILES("Files"),
     GIT("Git"),
     CHANNELS("Channels"),
+    PTY("Console"),
 }
 
 enum class AgentKind(val id: String, val title: String, val subtitle: String) {
@@ -166,7 +166,7 @@ data class ChannelBridgeUiState(
 
 internal data class QuickCodeSnapshot(
     val tab: QuickCodeTab = QuickCodeTab.VOICE,
-    val studioSection: StudioSection = StudioSection.PTY,
+    val studioSection: StudioSection = StudioSection.FILES,
     val selectedAgent: AgentKind = AgentKind.OPENCODE,
     val runtime: RuntimeStatusUi = RuntimeStatusUi(),
     val agyHub: AgyHubUiState = AgyHubUiState(),
