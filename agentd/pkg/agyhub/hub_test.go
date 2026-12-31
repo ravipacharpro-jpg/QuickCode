@@ -17,7 +17,7 @@ func TestSyncVoiceAuthMirrorsUnifiedAndJetskiTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sup := NewSupervisor(home, "", 1235, 0, "")
+	sup := NewSupervisor(home, "", 0, "")
 	sup.syncVoiceAuth()
 
 	expected := []string{
