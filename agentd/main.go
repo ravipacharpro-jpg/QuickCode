@@ -246,7 +246,7 @@ func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, inst *i
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if err := hub.Start(r.Context()); err != nil {
+		if err := hub.StartAsync(r.Context(), 3500*time.Millisecond); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error(), "status": hub.Status(r.Context())})
 			return
 		}

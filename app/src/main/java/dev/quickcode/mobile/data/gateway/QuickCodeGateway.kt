@@ -965,8 +965,11 @@ internal class QuickCodeGateway(
             _snapshot.update { it.copy(voiceStatusText = "User hand-over needed: Complete Google Sign-In below") }
             return
         }
-        if (!hub.running || !hub.voiceReady) {
-            _snapshot.update { it.copy(voicePhase = VoicePhase.CONNECTING, voiceStatusText = "Starting agy --hub voice service…") }
+        val currentHubUrl = "http://127.0.0.1:${hub.hubPort}"
+        _snapshot.update { it.copy(voicePhase = VoicePhase.CONNECTING, voiceStatusText = "Checking agy voice service…") }
+        val alreadyHealthy = voice.isHubHealthyQuick(currentHubUrl, hub.csrfToken)
+        if (!alreadyHealthy && (!hub.running || !hub.voiceReady)) {
+            _snapshot.update { it.copy(voicePhase = VoicePhase.CONNECTING, voiceStatusText = "Starting agy --hub…") }
             runCatching { postDaemon("/api/agy/hub/start", "{}") }
             refreshDaemonState(probeVersions = false)
         }

@@ -75,7 +75,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
         .build()
 
     private val running = AtomicBoolean(false)
-    private val muted = AtomicBoolean(false)
+    private val wsReadyForLiveMic = AtomicBoolean(false)
     private val playGen = AtomicInteger(0)
     private val activeWs = AtomicReference<WebSocket?>(null)
     private val playQueue = LinkedBlockingQueue<Pair<Int, ByteArray>>()
@@ -92,9 +92,31 @@ internal class QuickCodeVoiceEngine(context: Context) {
 
     val isRunning: Boolean get() = running.get()
 
+    suspend fun isHubHealthyQuick(hubBaseUrl: String, csrfToken: String): Boolean = withContext(Dispatchers.IO) {
+        val base = hubBaseUrl.trimEnd('/')
+        val req = Request.Builder()
+            .url("$base/voice/health")
+            .apply { if (csrfToken.isNotBlank()) header("x-codeium-csrf-token", csrfToken) }
+            .get()
+            .build()
+        runCatching {
+            rpcClient.newBuilder()
+                .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                .readTimeout(1500, TimeUnit.MILLISECONDS)
+                .callTimeout(2000, TimeUnit.MILLISECONDS)
+                .build()
+                .newCall(req)
+                .execute()
+                .use { it.code == 200 }
+        }.getOrDefault(false)
+    }
+
     suspend fun probeHealth(hubBaseUrl: String, csrfToken: String): Result<String> = withContext(Dispatchers.IO) {
         val base = hubBaseUrl.trimEnd('/')
-        repeat(15) { attempt ->
+        val deadlineNs = System.nanoTime() + 8_000_000_000L
+        var attempt = 0
+        while (System.nanoTime() < deadlineNs) {
+            attempt++
             val req = Request.Builder()
                 .url("$base/voice/health")
                 .apply { if (csrfToken.isNotBlank()) header("x-codeium-csrf-token", csrfToken) }
@@ -110,11 +132,15 @@ internal class QuickCodeVoiceEngine(context: Context) {
             if (res.isSuccess) {
                 val (code, body) = res.getOrThrow()
                 if (code == 200) return@withContext Result.success(body)
-                if (code == 404) return@withContext Result.failure(IllegalStateException("Voice endpoint unavailable on this agy build (404)"))
+                if (code == 404 && attempt >= 4) {
+                    return@withContext Result.failure(IllegalStateException("Voice endpoint unavailable on this agy build (404)"))
+                }
             }
-            if (attempt < 14) delay(400)
+            val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+            if (remainingMs <= 0L) break
+            delay(minOf(350L, remainingMs))
         }
-        Result.failure(IllegalStateException("agy voice hub health check timed out"))
+        Result.failure(IllegalStateException("agy voice hub health check timed out (8s)"))
     }
 
     private suspend fun createCascadeConversation(hubBaseUrl: String, csrfToken: String): String? = withContext(Dispatchers.IO) {
@@ -148,7 +174,8 @@ internal class QuickCodeVoiceEngine(context: Context) {
         }
         stopCall()
         running.set(true)
-        callbacks.onPhase(VoicePhase.CONNECTING, "Probing agy --hub /voice/health…")
+        wsReadyForLiveMic.set(false)
+        callbacks.onPhase(VoicePhase.CONNECTING, "Waiting for /voice/health…")
 
         val health = probeHealth(hubBaseUrl, csrfToken)
         if (health.isFailure) {
@@ -159,8 +186,10 @@ internal class QuickCodeVoiceEngine(context: Context) {
             return
         }
 
+        callbacks.onPhase(VoicePhase.CONNECTING, "Creating voice session…")
         val activeCid = createCascadeConversation(hubBaseUrl, csrfToken) ?: conversationId
 
+        callbacks.onPhase(VoicePhase.CONNECTING, "Opening Voice.proto socket…")
         configureAudioRouting(outputRoute)
         startPlayerThread()
         val preRollBuffer = PreRollRingBuffer(PRE_ROLL_BYTES)
@@ -188,7 +217,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
                     }
                     activeWs.set(webSocket)
                     callbacks.onPhase(VoicePhase.LISTENING, "Live Voice active (jetski-voice-proto)")
-                    // Flush 600ms pre-roll immediately in 20ms chunks
+                    // Drain 600ms pre-roll before allowing live mic frames to avoid out-of-order audio
                     val preRoll = preRollBuffer.drain()
                     var offset = 0
                     while (offset < preRoll.size) {
@@ -197,6 +226,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
                         webSocket.send(msg.toByteString())
                         offset = end
                     }
+                    wsReadyForLiveMic.set(true)
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -261,6 +291,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
 
     fun stopCall() {
         running.set(false)
+        wsReadyForLiveMic.set(false)
         bargeIn()
         activeWs.getAndSet(null)?.let { ws ->
             runCatching { ws.close(1000, "stopped") }
@@ -369,7 +400,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
                 val frame = if (n == buf.size) buf.copyOf() else buf.copyOf(n)
                 if (muted.get()) continue
                 val ws = activeWs.get()
-                if (ws == null) {
+                if (ws == null || !wsReadyForLiveMic.get()) {
                     preRoll.push(frame)
                 } else {
                     val encoded = VoiceProtoCodec.encodeMicAudio(frame)

@@ -1,9 +1,18 @@
 package agyhub
 
 import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestSyncVoiceAuthMirrorsUnifiedAndJetskiTokens(t *testing.T) {
@@ -49,4 +58,72 @@ func TestFetchCSRFFromDiscoveryFile(t *testing.T) {
 	if got := sup.fetchCSRF("http://127.0.0.1:1"); got != "csrf-abc-123" {
 		t.Fatalf("expected csrf-abc-123, got %q", got)
 	}
+}
+
+func TestRetryProbeResilientAndNeverKillsHealthyHub(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/voice/health" {
+			attempts++
+			if attempts < 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"ready":false,"state":"warming"}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"addr":"rap","ready":true,"state":"ready"}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	_, portStr, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	port, _ := strconv.Atoi(portStr)
+
+	home := t.TempDir()
+	binDir := filepath.Join(home, ".local", "bin")
+	_ = os.MkdirAll(binDir, 0o755)
+	fakeAgy := filepath.Join(binDir, "agy")
+	_ = os.WriteFile(fakeAgy, []byte("#!/bin/sh\nsleep 30\n"), 0o755)
+
+	sup := NewSupervisor(home, "", 0, "")
+	sup.hubPort = port
+	cmd := exec.Command("sleep", "5")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	sup.cmd = cmd
+
+	if err := sup.Start(context.Background()); err != nil {
+		t.Fatalf("expected Start to succeed against healthy warming hub: %v", err)
+	}
+	if sup.cmd != cmd {
+		t.Fatalf("expected healthy hub process to remain alive without SIGKILL")
+	}
+}
+
+func TestStartAsyncReturnsUnderWaitCap(t *testing.T) {
+	home := t.TempDir()
+	binDir := filepath.Join(home, ".local", "bin")
+	_ = os.MkdirAll(binDir, 0o755)
+	fakeAgy := filepath.Join(binDir, "agy")
+	_ = os.WriteFile(fakeAgy, []byte("#!/bin/sh\nsleep 10\n"), 0o755)
+
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	sup := NewSupervisor(home, "", 0, "")
+	sup.hubPort = port
+	t0 := time.Now()
+	if err := sup.StartAsync(context.Background(), 200*time.Millisecond); err != nil {
+		t.Fatalf("StartAsync failed: %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed > 1500*time.Millisecond {
+		t.Fatalf("StartAsync blocked too long: %v", elapsed)
+	}
+	_ = fmt.Sprintf("elapsed=%v", time.Since(t0))
+	sup.Stop()
 }

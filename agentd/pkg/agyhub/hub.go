@@ -533,6 +533,43 @@ func (s *Supervisor) WriteMCPConfigs() error {
 	return nil
 }
 
+// StartAsync ensures agy --hub startup runs in the background and waits up to maxWait
+// for readiness so HTTP handlers (/api/agy/hub/start) return quickly (<5s) instead of
+// blocking past client read timeouts during PRoot cold-starts.
+func (s *Supervisor) StartAsync(ctx context.Context, maxWait time.Duration) error {
+	bin := s.resolveAgy()
+	if bin == "" {
+		return errors.New("agy is not installed yet")
+	}
+	// Fast-path: if hub is already up and healthy, avoid spawning or locking.
+	s.mu.Lock()
+	running := s.cmd != nil && s.cmd.Process != nil
+	voiceOK := s.voiceOK
+	s.mu.Unlock()
+	if running && voiceOK {
+		return nil
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Start(context.Background())
+	}()
+
+	if maxWait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return nil
+	}
+}
+
 func (s *Supervisor) Start(ctx context.Context) error {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
@@ -548,13 +585,8 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	running := s.cmd != nil && s.cmd.Process != nil
 	s.mu.Unlock()
 	if running {
-		// Never call probeHub while holding s.mu: probeHub takes s.mu itself and
-		// self-deadlocks, freezing /api/agy/hub/status for the lifetime of agentd.
-		s.probeHub()
-		s.mu.Lock()
-		ready := s.voiceOK
-		s.mu.Unlock()
-		if ready {
+		// Retry /voice/health up to ~8s while process stays alive; never SIGKILL a healthy hub.
+		if s.retryProbeUntilReady(ctx, 8*time.Second) {
 			return nil
 		}
 		s.Stop()
@@ -577,6 +609,33 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 	s.probeHub()
 	return nil
+}
+
+func (s *Supervisor) retryProbeUntilReady(ctx context.Context, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		s.mu.Lock()
+		alive := s.cmd != nil && s.cmd.Process != nil
+		s.mu.Unlock()
+		if !alive {
+			return false
+		}
+		s.probeHub()
+		s.mu.Lock()
+		ready := s.voiceOK
+		s.mu.Unlock()
+		if ready {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(350 * time.Millisecond):
+		}
+	}
 }
 
 func (s *Supervisor) launchHub(ctx context.Context, bin, appData string) (bool, error) {
