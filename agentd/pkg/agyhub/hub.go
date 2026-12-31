@@ -73,6 +73,7 @@ type Supervisor struct {
 	hubPort    int
 	client     *http.Client
 
+	startMu    sync.Mutex
 	mu         sync.Mutex
 	cmd        *exec.Cmd
 	cancel     context.CancelFunc
@@ -533,6 +534,9 @@ func (s *Supervisor) WriteMCPConfigs() error {
 }
 
 func (s *Supervisor) Start(ctx context.Context) error {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+
 	bin := s.resolveAgy()
 	if bin == "" {
 		return errors.New("agy is not installed yet")
@@ -634,8 +638,8 @@ func (s *Supervisor) launchHub(ctx context.Context, bin, appData string) (bool, 
 		s.mu.Unlock()
 	}()
 
-	// Poll up to 6s per app-data dir for CSRF token + /voice/health readiness
-	deadline := time.Now().Add(6 * time.Second)
+	// Poll up to 15s per app-data dir for CSRF token + /voice/health readiness
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
