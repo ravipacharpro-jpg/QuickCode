@@ -34,10 +34,10 @@ internal class QuickCodeOverlayHost(private val context: Context) {
             text = "QC"
             textSize = 13f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#042218"))
+            setTextColor(Color.parseColor("#060B18"))
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#00E5A3"))
+                setColor(Color.parseColor("#7AA2F7"))
                 setStroke(dp(2), Color.parseColor("#38BDF8"))
             }
             elevation = dp(6).toFloat()

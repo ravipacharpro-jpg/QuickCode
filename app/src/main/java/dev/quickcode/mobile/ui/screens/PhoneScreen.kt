@@ -96,7 +96,7 @@ internal fun PhoneScreen(
                         Text(
                             text = state.internalPhone.lastLaunchResult,
                             style = MaterialTheme.typography.bodySmall,
-                            color = QuickCodeColors.Emerald,
+                            color = QuickCodeColors.Accent,
                         )
                     }
                 }
@@ -133,7 +133,7 @@ internal fun PhoneScreen(
                                     "Enable QuickCode Smart Automation in Android Settings"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (state.accessibility.connected) QuickCodeColors.Emerald else QuickCodeColors.Amber,
+                                color = if (state.accessibility.connected) QuickCodeColors.Accent else QuickCodeColors.Amber,
                             )
                         }
                         if (!state.accessibility.connected) {
@@ -269,7 +269,7 @@ internal fun PhoneScreen(
                             Text(
                                 text = "${state.virtualScreen.statusText} • frames=${state.virtualScreen.frameCount}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (state.virtualScreen.active) QuickCodeColors.Emerald else QuickCodeColors.InkMuted,
+                                color = if (state.virtualScreen.active) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
                             )
                         }
                         Button(onClick = { dispatch(QuickCodeIntent.ToggleVirtualScreen(!state.virtualScreen.active)) }) {

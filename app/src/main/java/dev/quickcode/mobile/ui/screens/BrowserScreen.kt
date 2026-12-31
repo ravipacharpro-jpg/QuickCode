@@ -123,7 +123,7 @@ internal fun BrowserScreen(
                 Text(
                     text = state.browser.lastOutput.take(260),
                     style = MaterialTheme.typography.bodySmall,
-                    color = QuickCodeColors.Emerald,
+                    color = QuickCodeColors.Accent,
                 )
             }
         }

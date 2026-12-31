@@ -91,7 +91,7 @@ internal fun HubScreen(
         item {
             Surface(
                 color = QuickCodeColors.SurfaceCard,
-                border = if (inCall) BorderStroke(1.dp, QuickCodeColors.Emerald) else QuickCodeCardDefaults.GlowBorder,
+                border = if (inCall) BorderStroke(1.dp, QuickCodeColors.Accent) else QuickCodeCardDefaults.GlowBorder,
                 shape = QuickCodeCardDefaults.Shape,
             ) {
                 Column(
@@ -149,7 +149,7 @@ internal fun HubScreen(
                             else -> "OAuth active — tap Start Call or Start Hub"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (inCall || hub.voiceReady) QuickCodeColors.Emerald else QuickCodeColors.InkMuted,
+                        color = if (inCall || hub.voiceReady) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
                     )
 
                     if (agyInstalled && hub.loggedIn) {
@@ -160,7 +160,7 @@ internal fun HubScreen(
                             Button(
                                 onClick = { dispatch(QuickCodeIntent.ToggleVoiceCall) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (inCall) QuickCodeColors.Coral else QuickCodeColors.Emerald,
+                                    containerColor = if (inCall) QuickCodeColors.Coral else QuickCodeColors.Accent,
                                     contentColor = QuickCodeColors.Void,
                                 ),
                             ) {
@@ -177,7 +177,7 @@ internal fun HubScreen(
                                     Icon(
                                         imageVector = if (state.voiceMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
                                         contentDescription = "Mute",
-                                        tint = if (state.voiceMuted) QuickCodeColors.Coral else QuickCodeColors.Emerald,
+                                        tint = if (state.voiceMuted) QuickCodeColors.Coral else QuickCodeColors.Accent,
                                     )
                                 }
                             }
@@ -190,8 +190,8 @@ internal fun HubScreen(
                                     onClick = { dispatch(QuickCodeIntent.SelectAudioRoute(route)) },
                                     label = { Text(route.label) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = QuickCodeColors.EmeraldDim,
-                                        selectedLabelColor = QuickCodeColors.Emerald,
+                                        selectedContainerColor = QuickCodeColors.AccentDim,
+                                        selectedLabelColor = QuickCodeColors.Accent,
                                     ),
                                 )
                             }
@@ -249,7 +249,7 @@ internal fun HubScreen(
                                         Text("Install agy CLI")
                                     }
                                 } else {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = QuickCodeColors.Emerald)
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = QuickCodeColors.Accent)
                                 }
                             }
 
@@ -267,7 +267,7 @@ internal fun HubScreen(
                                 }
                                 Text(
                                     text = "1) Chrome me apna Google account & screen-lock/fingerprint verify karein.\n" +
-                                        "2) Redirect hone par browser URL bar (`http://127.0.0.1...`) ya auth code copy karein.\n" +
+                                        "2) Redirect hone par browser URL bar (http://127.0.0.1...) ya auth code copy karein.\n" +
                                         "3) Yahan Paste karke Complete dabayein.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = QuickCodeColors.InkMuted,
@@ -347,7 +347,7 @@ internal fun HubScreen(
                                         Text(
                                             text = "Google OAuth Active ${hub.email}".trim(),
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = QuickCodeColors.Emerald,
+                                            color = QuickCodeColors.Accent,
                                         )
                                         Text(
                                             text = "agy --hub :${hub.hubPort} • voice=${hub.voiceState} • csrf=${if (hub.csrfToken.isNotBlank()) "ok" else "pending"}",
@@ -400,8 +400,8 @@ internal fun HubScreen(
                                     onClick = { dispatch(QuickCodeIntent.SelectAgent(agent)) },
                                     label = { Text(agent.title) },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = QuickCodeColors.EmeraldDim,
-                                        selectedLabelColor = QuickCodeColors.Emerald,
+                                        selectedContainerColor = QuickCodeColors.AccentDim,
+                                        selectedLabelColor = QuickCodeColors.Accent,
                                     ),
                                 )
                             }
@@ -425,7 +425,7 @@ internal fun HubScreen(
                                     promptText = ""
                                 },
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = QuickCodeColors.Emerald)
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = QuickCodeColors.Accent)
                             }
                         }
                     }
@@ -452,14 +452,14 @@ internal fun HubScreen(
 private fun ReadinessChip(label: String, ok: Boolean, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        color = if (ok) QuickCodeColors.EmeraldDim else QuickCodeColors.SurfaceElevated,
-        border = BorderStroke(1.dp, if (ok) QuickCodeColors.Emerald.copy(alpha = 0.5f) else QuickCodeColors.SurfaceBorder),
+        color = if (ok) QuickCodeColors.AccentDim else QuickCodeColors.SurfaceElevated,
+        border = BorderStroke(1.dp, if (ok) QuickCodeColors.Accent.copy(alpha = 0.5f) else QuickCodeColors.SurfaceBorder),
         shape = RoundedCornerShape(10.dp),
     ) {
         Text(
             text = (if (ok) "● " else "○ ") + label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (ok) QuickCodeColors.Emerald else QuickCodeColors.InkMuted,
+            color = if (ok) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
             maxLines = 1,
         )
@@ -483,7 +483,7 @@ private fun WorkedCardRow(card: WorkedToolCard, onToggle: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Worked ${card.elapsedMs}ms • ${card.toolName}", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.Emerald)
+                Text("Worked ${card.elapsedMs}ms • ${card.toolName}", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.Accent)
                 Text("${card.status} ${if (card.expanded) "▲" else "▼"}", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted)
             }
             Text(card.title, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkPrimary)
@@ -505,16 +505,18 @@ private fun VoiceOrb(phase: VoicePhase, enabled: Boolean, onClick: () -> Unit) {
         label = "pulse",
     )
     val ringColor = when (phase) {
-        VoicePhase.LISTENING, VoicePhase.SPEAKING -> QuickCodeColors.Emerald
-        VoicePhase.CONNECTING, VoicePhase.THINKING -> QuickCodeColors.Amber
+        VoicePhase.LISTENING, VoicePhase.SPEAKING -> QuickCodeColors.Accent
+        VoicePhase.CONNECTING, VoicePhase.THINKING -> QuickCodeColors.Violet
         VoicePhase.INTERRUPTED -> QuickCodeColors.Coral
         VoicePhase.IDLE -> if (enabled) QuickCodeColors.Cyan else QuickCodeColors.SurfaceBorder
     }
     val orbBrush = when (phase) {
-        VoicePhase.LISTENING, VoicePhase.SPEAKING -> Brush.radialGradient(listOf(QuickCodeColors.Emerald, QuickCodeColors.CyanDim))
-        VoicePhase.CONNECTING, VoicePhase.THINKING -> Brush.radialGradient(listOf(QuickCodeColors.Amber, QuickCodeColors.SurfaceElevated))
+        VoicePhase.LISTENING, VoicePhase.SPEAKING -> Brush.radialGradient(
+            listOf(QuickCodeColors.Accent, QuickCodeColors.Violet.copy(alpha = 0.45f), QuickCodeColors.Obsidian),
+        )
+        VoicePhase.CONNECTING, VoicePhase.THINKING -> Brush.radialGradient(listOf(QuickCodeColors.Violet, QuickCodeColors.SurfaceElevated))
         VoicePhase.INTERRUPTED -> Brush.radialGradient(listOf(QuickCodeColors.Coral, QuickCodeColors.SurfaceElevated))
-        VoicePhase.IDLE -> Brush.radialGradient(listOf(Color(0xFF162233), QuickCodeColors.Void))
+        VoicePhase.IDLE -> Brush.radialGradient(listOf(Color(0xFF17223B), QuickCodeColors.Void))
     }
 
     Box(
@@ -557,7 +559,7 @@ private fun TaskCard(task: DelegatedTaskUi, onStop: () -> Unit) {
                     text = task.status.uppercase(),
                     style = MaterialTheme.typography.labelSmall,
                     color = when (task.status) {
-                        "completed" -> QuickCodeColors.Emerald
+                        "completed" -> QuickCodeColors.Accent
                         "failed", "stopped" -> QuickCodeColors.Coral
                         else -> QuickCodeColors.Amber
                     },

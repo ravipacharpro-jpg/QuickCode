@@ -84,7 +84,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                                 modifier = Modifier
                                     .size(10.dp)
                                     .clip(CircleShape)
-                                    .background(QuickCodeColors.Emerald),
+                                    .background(QuickCodeColors.Accent),
                             )
                             Text(
                                 text = "QuickCode",
@@ -104,7 +104,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                     }
 
                     val dotColor = when (state.runtime.phase) {
-                        BootstrapPhase.READY -> QuickCodeColors.Emerald
+                        BootstrapPhase.READY -> QuickCodeColors.Accent
                         BootstrapPhase.FAILED -> QuickCodeColors.Coral
                         else -> QuickCodeColors.Amber
                     }
@@ -170,7 +170,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (selected) QuickCodeColors.EmeraldDim else Color.Transparent)
+                                .background(if (selected) QuickCodeColors.AccentDim else Color.Transparent)
                                 .clickable { gateway.dispatch(QuickCodeIntent.SelectTab(tab)) }
                                 .padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -180,13 +180,13 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                                 imageVector = icon,
                                 contentDescription = tab.label,
                                 modifier = Modifier.size(20.dp),
-                                tint = if (selected) QuickCodeColors.Emerald else QuickCodeColors.InkMuted,
+                                tint = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
                             )
                             Text(
                                 text = tab.label,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) QuickCodeColors.Emerald else QuickCodeColors.InkMuted,
+                                color = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
                             )
                         }
                     }
@@ -242,7 +242,7 @@ private fun BootstrapBanner(runtime: RuntimeStatusUi, onRetry: () -> Unit) {
                 LinearProgressIndicator(
                     progress = { runtime.progress.coerceIn(0.05f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
-                    color = QuickCodeColors.Emerald,
+                    color = QuickCodeColors.Accent,
                     trackColor = QuickCodeColors.SurfaceElevated,
                 )
             }

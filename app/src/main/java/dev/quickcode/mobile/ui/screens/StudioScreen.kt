@@ -82,7 +82,7 @@ private fun PtySection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
             Text(
                 text = if (state.pty.running) "PRoot /dev/ptmx bash LIVE" else "PTY stopped",
                 style = MaterialTheme.typography.titleSmall,
-                color = if (state.pty.running) QuickCodeColors.Emerald else QuickCodeColors.Amber,
+                color = if (state.pty.running) QuickCodeColors.Accent else QuickCodeColors.Amber,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.StartPtySession) }) { Text("Start") }
@@ -199,7 +199,7 @@ private fun FilesSection(state: QuickCodeSnapshot, dispatch: (QuickCodeIntent) -
                         }
                     }
                     if (state.fileStatus.isNotBlank()) {
-                        Text(text = state.fileStatus, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Emerald)
+                        Text(text = state.fileStatus, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Accent)
                     }
                 }
             }
@@ -266,7 +266,7 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
                             text = if (state.git.initialized) "Git branch: ${state.git.branch}" else "Not a Git repo",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (state.git.initialized) QuickCodeColors.Emerald else QuickCodeColors.Amber,
+                            color = if (state.git.initialized) QuickCodeColors.Accent else QuickCodeColors.Amber,
                         )
                         OutlinedButton(enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.GitRefresh) }) { Text("Refresh") }
                     }
@@ -335,7 +335,7 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
                     border = QuickCodeCardDefaults.Border,
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Recent Commits", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.Emerald)
+                        Text("Recent Commits", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.Accent)
                         state.git.logLines.forEach { line ->
                             Text(line, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), color = QuickCodeColors.InkMuted)
                         }
@@ -434,7 +434,7 @@ private fun ChannelsSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dis
                     Text(
                         text = "${rec.channel} • ${if (rec.delivered) "DELIVERED" else "FAILED"}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (rec.delivered) QuickCodeColors.Emerald else QuickCodeColors.Coral,
+                        color = if (rec.delivered) QuickCodeColors.Accent else QuickCodeColors.Coral,
                     )
                     Text(text = rec.text, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkPrimary)
                     if (rec.error.isNotBlank()) {

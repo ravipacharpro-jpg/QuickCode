@@ -229,7 +229,7 @@ internal class VirtualScreenManager(context: Context) {
         val c = Canvas(bmp)
         c.drawColor(Color.parseColor("#0B1018"))
         val p = Paint().apply {
-            color = Color.parseColor("#00E5A3")
+            color = Color.parseColor("#7AA2F7")
             textSize = 36f
             isAntiAlias = true
         }

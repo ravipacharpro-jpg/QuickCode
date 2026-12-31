@@ -84,7 +84,7 @@ internal fun AgentsScreen(
                         Text(
                             text = "Active MCP Tools: " + state.mcpTools.joinToString { it.name },
                             style = MaterialTheme.typography.bodySmall,
-                            color = QuickCodeColors.Emerald,
+                            color = QuickCodeColors.Accent,
                         )
                     }
                 }
@@ -128,7 +128,7 @@ internal fun AgentsScreen(
                                 else -> "NOT INSTALLED"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (item.installed) QuickCodeColors.Emerald else QuickCodeColors.Amber,
+                            color = if (item.installed) QuickCodeColors.Accent else QuickCodeColors.Amber,
                         )
                     }
 
@@ -143,7 +143,7 @@ internal fun AgentsScreen(
                     if (item.installing) {
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth(),
-                            color = QuickCodeColors.Emerald,
+                            color = QuickCodeColors.Accent,
                         )
                     }
 

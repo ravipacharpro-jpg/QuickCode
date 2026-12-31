@@ -15,15 +15,16 @@ import androidx.compose.ui.unit.sp
 
 object QuickCodeColors {
     val Void = Color(0xFF05070B)
-    val Obsidian = Color(0xFF070A10)
-    val SurfaceCard = Color(0xFF0C121B)
-    val SurfaceElevated = Color(0xFF131C2A)
+    val Obsidian = Color(0xFF070B12)
+    val SurfaceCard = Color(0xFF0C121E)
+    val SurfaceElevated = Color(0xFF141D2E)
     val SurfaceBorder = Color(0xFF1E293B)
-    val SurfaceBorderGlow = Color(0xFF2B3E58)
-    val Emerald = Color(0xFF00F0A8)
-    val EmeraldDim = Color(0xFF0A3329)
-    val Cyan = Color(0xFF22D3EE)
-    val CyanDim = Color(0xFF0E2A38)
+    val SurfaceBorderGlow = Color(0xFF33496B)
+    val Accent = Color(0xFF7AA2F7)
+    val AccentDim = Color(0xFF17233D)
+    val Violet = Color(0xFFA78BFA)
+    val Cyan = Color(0xFF38BDF8)
+    val CyanDim = Color(0xFF0E293D)
     val Amber = Color(0xFFFBBF24)
     val Coral = Color(0xFFFB7185)
     val InkPrimary = Color(0xFFF8FAFC)
@@ -38,15 +39,15 @@ object QuickCodeCardDefaults {
 }
 
 private val QuickCodeDarkScheme = darkColorScheme(
-    primary = QuickCodeColors.Emerald,
-    onPrimary = Color(0xFF021F16),
-    primaryContainer = QuickCodeColors.EmeraldDim,
-    onPrimaryContainer = QuickCodeColors.Emerald,
+    primary = QuickCodeColors.Accent,
+    onPrimary = Color(0xFF060B18),
+    primaryContainer = QuickCodeColors.AccentDim,
+    onPrimaryContainer = QuickCodeColors.Accent,
     secondary = QuickCodeColors.Cyan,
-    onSecondary = Color(0xFF041D26),
-    secondaryContainer = Color(0xFF112636),
-    onSecondaryContainer = QuickCodeColors.Emerald,
-    tertiary = QuickCodeColors.Amber,
+    onSecondary = Color(0xFF041A29),
+    secondaryContainer = QuickCodeColors.CyanDim,
+    onSecondaryContainer = QuickCodeColors.Accent,
+    tertiary = QuickCodeColors.Violet,
     background = QuickCodeColors.Void,
     onBackground = QuickCodeColors.InkPrimary,
     surface = QuickCodeColors.SurfaceCard,
