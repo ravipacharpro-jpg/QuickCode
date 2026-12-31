@@ -60,10 +60,18 @@ internal data class VoiceCallCallbacks(
 internal class QuickCodeVoiceEngine(context: Context) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
-    private val client = OkHttpClient.Builder()
+    private val wsClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    // Finite timeout client for REST probes (/voice/health, StartCascade) so a stalled socket never blocks CONNECTING forever.
+    private val rpcClient = wsClient.newBuilder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .writeTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private val running = AtomicBoolean(false)
@@ -86,27 +94,27 @@ internal class QuickCodeVoiceEngine(context: Context) {
 
     suspend fun probeHealth(hubBaseUrl: String, csrfToken: String): Result<String> = withContext(Dispatchers.IO) {
         val base = hubBaseUrl.trimEnd('/')
-        repeat(10) { attempt ->
+        repeat(15) { attempt ->
             val req = Request.Builder()
                 .url("$base/voice/health")
                 .apply { if (csrfToken.isNotBlank()) header("x-codeium-csrf-token", csrfToken) }
                 .get()
                 .build()
             val res = runCatching {
-                client.newCall(req).execute().use { resp ->
+                rpcClient.newCall(req).execute().use { resp ->
                     val code = resp.code
                     val body = resp.body.string()
                     code to body
                 }
             }
-            val (code, body) = res.getOrElse { err ->
-                return@withContext Result.failure(err)
+            if (res.isSuccess) {
+                val (code, body) = res.getOrThrow()
+                if (code == 200) return@withContext Result.success(body)
+                if (code == 404) return@withContext Result.failure(IllegalStateException("Voice endpoint unavailable on this agy build (404)"))
             }
-            if (code == 200) return@withContext Result.success(body)
-            if (code == 404) return@withContext Result.failure(IllegalStateException("Voice endpoint unavailable on this agy build (404)"))
-            if (attempt < 9) delay(350)
+            if (attempt < 14) delay(400)
         }
-        Result.failure(IllegalStateException("agy voice hub health check timed out (503 warming up)"))
+        Result.failure(IllegalStateException("agy voice hub health check timed out"))
     }
 
     private suspend fun createCascadeConversation(hubBaseUrl: String, csrfToken: String): String? = withContext(Dispatchers.IO) {
@@ -119,7 +127,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
             .post(body)
             .build()
         runCatching {
-            client.newCall(req).execute().use { resp ->
+            rpcClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 org.json.JSONObject(resp.body.string()).optString("cascadeId").takeIf { it.isNotBlank() }
             }
@@ -170,7 +178,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
             .apply { if (csrfToken.isNotBlank()) header("x-codeium-csrf-token", csrfToken) }
             .build()
 
-        val ws = client.newWebSocket(
+        val ws = wsClient.newWebSocket(
             req,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
