@@ -53,11 +53,7 @@ internal fun BrowserScreen(
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "Chromium WebView + DevTools CDP",
                         style = MaterialTheme.typography.titleSmall,
@@ -68,6 +64,7 @@ internal fun BrowserScreen(
                         text = state.browser.cdpSocketName,
                         style = MaterialTheme.typography.labelSmall,
                         color = QuickCodeColors.Cyan,
+                        maxLines = 1,
                     )
                 }
 
