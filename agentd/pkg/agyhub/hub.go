@@ -541,15 +541,20 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	s.syncVoiceAuth()
 
 	s.mu.Lock()
-	if s.cmd != nil && s.cmd.Process != nil {
+	running := s.cmd != nil && s.cmd.Process != nil
+	s.mu.Unlock()
+	if running {
+		// Never call probeHub while holding s.mu: probeHub takes s.mu itself and
+		// self-deadlocks, freezing /api/agy/hub/status for the lifetime of agentd.
 		s.probeHub()
+		s.mu.Lock()
 		ready := s.voiceOK
 		s.mu.Unlock()
 		if ready {
 			return nil
 		}
+		s.Stop()
 	}
-	s.mu.Unlock()
 
 	// agy login persists OAuth under its default antigravity-cli app data dir;
 	// try the isolated QuickCode dir first (with mirrored token), then fall back
