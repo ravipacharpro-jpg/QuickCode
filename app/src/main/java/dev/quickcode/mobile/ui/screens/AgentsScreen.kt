@@ -1,11 +1,13 @@
 package dev.quickcode.mobile.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,11 +21,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
+import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 
@@ -33,10 +37,11 @@ internal fun AgentsScreen(
     dispatch: (QuickCodeIntent) -> Unit,
 ) {
     val runtimeReady = state.runtime.phase == BootstrapPhase.READY
+    val installedCount = state.catalog.count { it.installed }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -48,7 +53,7 @@ internal fun AgentsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
@@ -56,7 +61,7 @@ internal fun AgentsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Universal MCP & PRoot Runtime",
                                 style = MaterialTheme.typography.titleMedium,
@@ -74,11 +79,20 @@ internal fun AgentsScreen(
                             )
                         }
                         if (runtimeReady) {
-                            OutlinedButton(onClick = { dispatch(QuickCodeIntent.RefreshAll) }) {
+                            OutlinedButton(
+                                modifier = Modifier.height(40.dp),
+                                onClick = { dispatch(QuickCodeIntent.RefreshAll) },
+                            ) {
                                 Text("Refresh")
                             }
                         }
                     }
+
+                    Text(
+                        text = "$installedCount / ${state.catalog.size} Agents Ready • ${state.tasks.size} Delegated Tasks",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QuickCodeColors.Cyan,
+                    )
 
                     if (state.mcpTools.isNotEmpty()) {
                         Text(
@@ -92,6 +106,16 @@ internal fun AgentsScreen(
         }
 
         items(state.catalog, key = { it.kind.id }) { item ->
+            val badgeColor = when {
+                item.installing -> QuickCodeColors.Cyan
+                item.installed -> QuickCodeColors.Accent
+                else -> QuickCodeColors.Amber
+            }
+            val badgeBg = when {
+                item.installing -> QuickCodeColors.CyanDim
+                item.installed -> QuickCodeColors.AccentDim
+                else -> QuickCodeColors.SurfaceElevated
+            }
             Surface(
                 color = QuickCodeColors.SurfaceCard,
                 shape = QuickCodeCardDefaults.Shape,
@@ -100,15 +124,15 @@ internal fun AgentsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = item.kind.title,
                                 style = MaterialTheme.typography.titleSmall,
@@ -121,21 +145,29 @@ internal fun AgentsScreen(
                                 color = QuickCodeColors.InkMuted,
                             )
                         }
-                        Text(
-                            text = when {
-                                item.installing -> item.installStage.uppercase()
-                                item.installed -> item.version.ifBlank { "INSTALLED" }
-                                else -> "NOT INSTALLED"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (item.installed) QuickCodeColors.Accent else QuickCodeColors.Amber,
-                        )
+                        Surface(
+                            color = badgeBg,
+                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    item.installing -> item.installStage.uppercase()
+                                    item.installed -> item.version.ifBlank { "INSTALLED" }
+                                    else -> "NOT INSTALLED"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                maxLines = 1,
+                            )
+                        }
                     }
 
                     if (item.binaryPath.isNotBlank()) {
                         Text(
                             text = item.binaryPath,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = QuickCodeColors.Cyan,
                         )
                     }
@@ -144,41 +176,104 @@ internal fun AgentsScreen(
                         LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth(),
                             color = QuickCodeColors.Accent,
+                            trackColor = QuickCodeColors.SurfaceElevated,
                         )
                     }
 
                     if (item.installLog.isNotBlank()) {
                         Surface(
                             color = QuickCodeColors.SurfaceElevated,
-                            shape = RoundedCornerShape(8.dp),
+                            border = QuickCodeCardDefaults.Border,
+                            shape = QuickCodeCardDefaults.CompactShape,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
                                 text = item.installLog.lines().takeLast(6).joinToString("\n"),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = QuickCodeColors.InkMuted,
-                                modifier = Modifier.padding(8.dp),
+                                modifier = Modifier.padding(10.dp),
                             )
                         }
                     }
 
                     if (runtimeReady) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                enabled = !item.installing,
-                                onClick = { dispatch(QuickCodeIntent.InstallAgent(item.kind)) },
-                            ) {
-                                Text(if (item.installed) "Reinstall / Update" else "Install")
-                            }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             if (item.installed) {
                                 OutlinedButton(
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                    enabled = !item.installing,
+                                    onClick = { dispatch(QuickCodeIntent.InstallAgent(item.kind)) },
+                                ) {
+                                    Text("Reinstall", maxLines = 1)
+                                }
+                                Button(
+                                    modifier = Modifier.weight(1f).height(42.dp),
                                     onClick = {
                                         dispatch(QuickCodeIntent.SelectAgent(item.kind))
-                                        dispatch(QuickCodeIntent.SelectTab(dev.quickcode.mobile.domain.QuickCodeTab.VOICE))
+                                        dispatch(QuickCodeIntent.SelectTab(QuickCodeTab.VOICE))
                                     },
                                 ) {
-                                    Text("Use in Hub")
+                                    Text("Use in Hub", maxLines = 1)
                                 }
+                            } else {
+                                Button(
+                                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                                    enabled = !item.installing,
+                                    onClick = { dispatch(QuickCodeIntent.InstallAgent(item.kind)) },
+                                ) {
+                                    Text(if (item.installing) "Installing (${item.installStage})…" else "Install ${item.kind.id}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.tasks.isNotEmpty()) {
+            items(state.tasks.take(5), key = { "agent_task_${it.id}" }) { task ->
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    border = QuickCodeCardDefaults.Border,
+                    shape = QuickCodeCardDefaults.CompactShape,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${task.agent.title} • ${task.id}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = QuickCodeColors.Cyan,
+                            )
+                            Text(
+                                text = task.status.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when (task.status) {
+                                    "completed" -> QuickCodeColors.Accent
+                                    "failed", "stopped" -> QuickCodeColors.Coral
+                                    else -> QuickCodeColors.Amber
+                                },
+                            )
+                        }
+                        Text(task.prompt, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkPrimary)
+                        if (task.output.isNotBlank()) {
+                            Text(task.output.takeLast(300), style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted)
+                        }
+                        if (task.error.isNotBlank()) {
+                            Text(task.error, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Coral)
+                        }
+                        if (task.status == "running") {
+                            OutlinedButton(onClick = { dispatch(QuickCodeIntent.StopTask(task.id)) }) {
+                                Text("Stop Task")
                             }
                         }
                     }

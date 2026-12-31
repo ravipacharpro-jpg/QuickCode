@@ -13,15 +13,17 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +59,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AudioOutputRoute
@@ -84,8 +87,8 @@ internal fun HubScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // 1. Voice-First Obsidian Hero Console + Live Status Strip
         item {
@@ -97,7 +100,7 @@ internal fun HubScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(18.dp),
+                        .padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -106,7 +109,7 @@ internal fun HubScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Gemini Live Voice",
                                 style = MaterialTheme.typography.titleMedium,
@@ -120,15 +123,25 @@ internal fun HubScreen(
                         }
                     }
 
-                    // Live 4-pill readiness matrix from single source of truth
-                    Row(
+                    // Live 2x2 readiness grid from single source of truth
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        ReadinessChip("agy CLI", agyInstalled, Modifier.weight(1f))
-                        ReadinessChip("Google Auth", hub.loggedIn, Modifier.weight(1f))
-                        ReadinessChip("Hub :${hub.hubPort}", hub.running, Modifier.weight(1f))
-                        ReadinessChip("/voice/ws", hub.voiceReady, Modifier.weight(1f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ReadinessChip("agy CLI", agyInstalled, Modifier.weight(1f))
+                            ReadinessChip("Google Auth", hub.loggedIn, Modifier.weight(1f))
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ReadinessChip("Hub :${hub.hubPort}", hub.running, Modifier.weight(1f))
+                            ReadinessChip("/voice/ws", hub.voiceReady, Modifier.weight(1f))
+                        }
                     }
 
                     VoiceOrb(
@@ -382,7 +395,7 @@ internal fun HubScreen(
                     shape = QuickCodeCardDefaults.Shape,
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
@@ -390,9 +403,11 @@ internal fun HubScreen(
                             style = MaterialTheme.typography.titleSmall,
                             color = QuickCodeColors.InkPrimary,
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             AgentKind.entries.forEach { agent ->
                                 FilterChip(
@@ -408,24 +423,35 @@ internal fun HubScreen(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             OutlinedTextField(
                                 value = promptText,
                                 onValueChange = { promptText = it },
                                 modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
                                 placeholder = { Text("Send task to ${state.selectedAgent.id}…") },
                                 singleLine = true,
                             )
-                            IconButton(
-                                enabled = promptText.isNotBlank(),
-                                onClick = {
-                                    dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt(promptText))
-                                    promptText = ""
-                                },
+                            Surface(
+                                color = if (promptText.isNotBlank()) QuickCodeColors.Accent else QuickCodeColors.SurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(48.dp),
                             ) {
-                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Send", tint = QuickCodeColors.Accent)
+                                IconButton(
+                                    enabled = promptText.isNotBlank(),
+                                    onClick = {
+                                        dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt(promptText))
+                                        promptText = ""
+                                    },
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = "Send",
+                                        tint = if (promptText.isNotBlank()) QuickCodeColors.Void else QuickCodeColors.InkMuted,
+                                    )
+                                }
                             }
                         }
                     }
@@ -460,7 +486,8 @@ private fun ReadinessChip(label: String, ok: Boolean, modifier: Modifier = Modif
             text = (if (ok) "● " else "○ ") + label,
             style = MaterialTheme.typography.labelSmall,
             color = if (ok) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
             maxLines = 1,
         )
     }

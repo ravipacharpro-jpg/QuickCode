@@ -47,7 +47,7 @@ internal fun StudioScreen(
 ) {
     val runtimeReady = state.runtime.phase == BootstrapPhase.READY
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StudioSection.entries.forEach { sec ->
                 FilterChip(
@@ -84,10 +84,10 @@ private fun PtySection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
                 style = MaterialTheme.typography.titleSmall,
                 color = if (state.pty.running) QuickCodeColors.Accent else QuickCodeColors.Amber,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.StartPtySession) }) { Text("Start") }
-                OutlinedButton(enabled = state.pty.running, onClick = { dispatch(QuickCodeIntent.SendPtyCtrlC) }) { Text("Ctrl+C") }
-                OutlinedButton(enabled = state.pty.running, onClick = { dispatch(QuickCodeIntent.StopPtySession) }) { Text("Kill") }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.StartPtySession) }) { Text("Start", maxLines = 1) }
+                OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), enabled = state.pty.running, onClick = { dispatch(QuickCodeIntent.SendPtyCtrlC) }) { Text("Ctrl+C", maxLines = 1) }
+                OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), enabled = state.pty.running, onClick = { dispatch(QuickCodeIntent.StopPtySession) }) { Text("Kill", maxLines = 1) }
             }
         }
 
@@ -190,12 +190,12 @@ private fun FilesSection(state: QuickCodeSnapshot, dispatch: (QuickCodeIntent) -
                         label = { Text("Editor content") },
                         modifier = Modifier.fillMaxWidth().height(150.dp),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = pathInput.isNotBlank(), onClick = { dispatch(QuickCodeIntent.SaveWorkspaceFile(pathInput, editorContent)) }) {
-                            Text("Save")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(modifier = Modifier.weight(1f).height(42.dp), enabled = pathInput.isNotBlank(), onClick = { dispatch(QuickCodeIntent.SaveWorkspaceFile(pathInput, editorContent)) }) {
+                            Text("Save", maxLines = 1)
                         }
-                        OutlinedButton(onClick = { dispatch(QuickCodeIntent.ListDirectory(state.currentDir)) }) {
-                            Text("Refresh")
+                        OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), onClick = { dispatch(QuickCodeIntent.ListDirectory(state.currentDir)) }) {
+                            Text("Refresh", maxLines = 1)
                         }
                     }
                     if (state.fileStatus.isNotBlank()) {
@@ -282,12 +282,12 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(enabled = runtimeReady, onClick = {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(modifier = Modifier.weight(1f).height(42.dp), enabled = runtimeReady, onClick = {
                                 dispatch(QuickCodeIntent.GitCommitAll(commitMsg))
                                 commitMsg = ""
-                            }) { Text("Commit All") }
-                            OutlinedButton(enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.GitLoadDiff) }) { Text("Diff") }
+                            }) { Text("Commit All", maxLines = 1) }
+                            OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.GitLoadDiff) }) { Text("Diff", maxLines = 1) }
                         }
                     }
                     if (state.git.lastOutput.isNotBlank()) {
@@ -409,12 +409,12 @@ private fun ChannelsSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dis
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.SendChannelTest("telegram", alertText)) }) {
-                            Text("Send Telegram")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.SendChannelTest("telegram", alertText)) }) {
+                            Text("Telegram", maxLines = 1)
                         }
-                        OutlinedButton(enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.SendChannelTest("webhook", alertText)) }) {
-                            Text("Send Webhook")
+                        OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), enabled = runtimeReady, onClick = { dispatch(QuickCodeIntent.SendChannelTest("webhook", alertText)) }) {
+                            Text("Webhook", maxLines = 1)
                         }
                     }
                     if (state.channels.lastStatus.isNotBlank()) {

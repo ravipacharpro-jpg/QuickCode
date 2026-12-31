@@ -40,8 +40,8 @@ internal fun BrowserScreen(
     var jsInput by remember { mutableStateOf("document.title") }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Surface(
             color = QuickCodeColors.SurfaceCard,
@@ -49,8 +49,8 @@ internal fun BrowserScreen(
             border = QuickCodeCardDefaults.Border,
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -101,22 +101,22 @@ internal fun BrowserScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     OutlinedButton(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(42.dp),
                         onClick = { dispatch(QuickCodeIntent.BrowserEvaluate(jsInput)) },
                     ) {
-                        Text("Eval")
+                        Text("Eval", maxLines = 1)
                     }
                     OutlinedButton(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(42.dp),
                         onClick = { dispatch(QuickCodeIntent.BrowserDomSnapshot) },
                     ) {
-                        Text("DOM")
+                        Text("DOM", maxLines = 1)
                     }
                     OutlinedButton(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(42.dp),
                         onClick = { dispatch(QuickCodeIntent.BrowserCdpScreenshot) },
                     ) {
-                        Text("Shot")
+                        Text("Shot", maxLines = 1)
                     }
                 }
 

@@ -72,26 +72,15 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(QuickCodeColors.Accent),
-                            )
-                            Text(
-                                text = "QuickCode",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = QuickCodeColors.InkPrimary,
-                            )
-                        }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "QuickCode",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = QuickCodeColors.InkPrimary,
+                        )
                         Text(
                             text = if (state.runtime.phase == BootstrapPhase.READY) {
                                 "${state.runtime.releaseName} • agentd :${state.runtime.agentdPort}"
@@ -100,6 +89,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = QuickCodeColors.InkMuted,
+                            maxLines = 1,
                         )
                     }
 
@@ -114,7 +104,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                         shape = RoundedCornerShape(999.dp),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -132,6 +122,8 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                         }
                     }
                 }
+
+                HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.6f), thickness = 1.dp)
 
                 if (state.runtime.phase != BootstrapPhase.READY) {
                     BootstrapBanner(

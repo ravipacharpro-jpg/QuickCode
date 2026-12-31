@@ -708,10 +708,29 @@ internal class QuickCodeGateway(
     }
 
     private fun requestInstall(kind: AgentKind) {
+        _snapshot.update { cur ->
+            cur.copy(
+                catalog = cur.catalog.map { item ->
+                    if (item.kind == kind) item.copy(installing = true, installStage = "starting", installLog = "Requesting installer for ${kind.id}…") else item
+                },
+            )
+        }
+        val t0 = System.currentTimeMillis()
         runCatching {
             val body = JSONObject().put("agent", kind.id).toString()
-            postDaemon("/api/agents/install", body)
+            val raw = postDaemon("/api/agents/install", body)
+            recordWorked("Install ${kind.id}", "installers.start", "Started", System.currentTimeMillis() - t0, raw)
             refreshDaemonState(probeVersions = false)
+        }.onFailure { err ->
+            val msg = err.message ?: "Install request failed"
+            _snapshot.update { cur ->
+                cur.copy(
+                    catalog = cur.catalog.map { item ->
+                        if (item.kind == kind) item.copy(installing = false, installStage = "failed", installLog = msg) else item
+                    },
+                )
+            }
+            recordWorked("Install ${kind.id}", "installers.start", "Failed", System.currentTimeMillis() - t0, msg)
         }
     }
 
@@ -844,6 +863,8 @@ internal class QuickCodeGateway(
             val raw = postDaemon("/mcp", rpc)
             recordWorked("Delegate -> ${target.id}", "agent_delegate", "Queued", System.currentTimeMillis() - t0, raw)
             refreshDaemonState(probeVersions = false)
+        }.onFailure { err ->
+            recordWorked("Delegate -> ${target.id}", "agent_delegate", "Failed", System.currentTimeMillis() - t0, err.message ?: "MCP delegation failed")
         }
     }
 

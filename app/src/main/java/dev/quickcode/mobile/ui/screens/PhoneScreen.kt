@@ -48,7 +48,7 @@ internal fun PhoneScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         // Layer 1: Internal Zero-Screenshot APIs
@@ -187,10 +187,10 @@ internal fun PhoneScreen(
                     )
 
                     if (state.accessibility.connected) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction("back")) }) { Text("Back") }
-                            OutlinedButton(onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction("home")) }) { Text("Home") }
-                            OutlinedButton(onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction("scroll_down")) }) { Text("Scroll") }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction("back")) }) { Text("Back", maxLines = 1) }
+                            OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction("home")) }) { Text("Home", maxLines = 1) }
+                            OutlinedButton(modifier = Modifier.weight(1f).height(42.dp), onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction("scroll_down")) }) { Text("Scroll", maxLines = 1) }
                         }
                         OutlinedTextField(
                             value = typeText,
