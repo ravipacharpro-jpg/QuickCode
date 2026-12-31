@@ -35,3 +35,18 @@ func TestSyncVoiceAuthMirrorsUnifiedAndJetskiTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchCSRFFromDiscoveryFile(t *testing.T) {
+	home := t.TempDir()
+	disc := filepath.Join(home, ".gemini", "quickcode", "daemon", "hub_1235.json")
+	if err := os.MkdirAll(filepath.Dir(disc), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(disc, []byte(`{"httpPort":1235,"csrfToken":"csrf-abc-123"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sup := NewSupervisor(home, "", 0, "")
+	if got := sup.fetchCSRF("http://127.0.0.1:1"); got != "csrf-abc-123" {
+		t.Fatalf("expected csrf-abc-123, got %q", got)
+	}
+}

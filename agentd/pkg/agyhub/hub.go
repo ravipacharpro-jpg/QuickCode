@@ -594,6 +594,8 @@ func (s *Supervisor) launchHub(ctx context.Context, bin, appData string) (bool, 
 		args = append(args, "--add-dir="+s.workspace)
 	}
 	hCtx, cancel := context.WithCancel(context.Background())
+	// Remove stale discovery file so fetchCSRF reads only the newly spawned hub's csrfToken.
+	_ = os.Remove(filepath.Join(s.homeDir, ".gemini", appData, "daemon", fmt.Sprintf("hub_%d.json", s.hubPort)))
 	cmd := exec.CommandContext(hCtx, bin, args...)
 	cmd.Env = s.hubEnv(appData)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -726,6 +728,34 @@ func (s *Supervisor) probeHub() {
 }
 
 func (s *Supervisor) fetchCSRF(base string) string {
+	// Prefer live hub discovery file (~/.gemini/<appData>/daemon/hub_<port>.json)
+	// written by agy --hub on startup; agy 1.6+ no longer embeds csrfToken in GET /.
+	bestTok := ""
+	var bestMod time.Time
+	for _, appData := range []string{"quickcode", "antigravity-cli"} {
+		discPath := filepath.Join(s.homeDir, ".gemini", appData, "daemon", fmt.Sprintf("hub_%d.json", s.hubPort))
+		info, err := os.Stat(discPath)
+		if err != nil {
+			continue
+		}
+		data, err := os.ReadFile(discPath)
+		if err != nil {
+			continue
+		}
+		var disc struct {
+			CsrfToken string `json:"csrfToken"`
+		}
+		if json.Unmarshal(data, &disc) == nil && strings.TrimSpace(disc.CsrfToken) != "" {
+			if bestTok == "" || info.ModTime().After(bestMod) {
+				bestTok = strings.TrimSpace(disc.CsrfToken)
+				bestMod = info.ModTime()
+			}
+		}
+	}
+	if bestTok != "" {
+		return bestTok
+	}
+
 	req, err := http.NewRequest(http.MethodGet, base+"/", nil)
 	if err != nil {
 		return ""
