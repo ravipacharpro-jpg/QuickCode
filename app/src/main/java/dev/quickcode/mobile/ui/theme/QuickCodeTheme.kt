@@ -14,27 +14,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object QuickCodeColors {
-    val Void = Color(0xFF000000)
-    val Obsidian = Color(0xFF0A0E16)
-    val SurfaceCard = Color(0xFF121824)
-    val SurfaceElevated = Color(0xFF1B2333)
-    val SurfaceBorder = Color(0xFF232D42)
-    val SurfaceBorderGlow = Color(0xFF3B527A)
-    val Accent = Color(0xFF7AA2F7)
-    val AccentDim = Color(0xFF162442)
-    val Violet = Color(0xFFA78BFA)
-    val Cyan = Color(0xFF38BDF8)
-    val CyanDim = Color(0xFF0D273A)
+    val Void = Color(0xFF0B0E14)
+    val Obsidian = Color(0xFF10141D)
+    val SurfaceCard = Color(0xFF151B26)
+    val SurfaceElevated = Color(0xFF1E2636)
+    val SurfaceBorder = Color(0xFF242D3F)
+    val SurfaceBorderGlow = Color(0xFF3E5680)
+    val Accent = Color(0xFF8AB4F8)
+    val AccentDim = Color(0xFF1A2942)
+    val Violet = Color(0xFFB49BFF)
+    val Cyan = Color(0xFF4FD1C5)
+    val CyanDim = Color(0xFF102A2E)
+    val Emerald = Color(0xFF4ADE80)
     val Amber = Color(0xFFFBBF24)
     val Coral = Color(0xFFFB7185)
-    val InkPrimary = Color(0xFFF8FAFC)
-    val InkMuted = Color(0xFF94A3B8)
+    val InkPrimary = Color(0xFFF3F6FC)
+    val InkMuted = Color(0xFF9AA5B8)
 }
 
 object QuickCodeCardDefaults {
-    val Border = BorderStroke(0.75.dp, QuickCodeColors.SurfaceBorder)
-    val GlowBorder = BorderStroke(1.dp, QuickCodeColors.SurfaceBorderGlow)
-    val Shape = RoundedCornerShape(16.dp)
+    val Border = BorderStroke(0.5.dp, QuickCodeColors.SurfaceBorder.copy(alpha = 0.7f))
+    val GlowBorder = BorderStroke(0.75.dp, QuickCodeColors.SurfaceBorderGlow)
+    val Shape = RoundedCornerShape(18.dp)
     val CompactShape = RoundedCornerShape(12.dp)
 }
 

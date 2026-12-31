@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,11 +18,19 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import dev.quickcode.mobile.domain.AttachmentKind
+import dev.quickcode.mobile.domain.QuickCodeTab
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -78,12 +87,13 @@ internal fun StudioScreen(
     var showFolderSheet by remember { mutableStateOf(false) }
     var showPtySheet by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = QuickCodeSpace.ScreenH, vertical = QuickCodeSpace.ScreenV),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    if (!showEditorSheet) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = QuickCodeSpace.ScreenH, vertical = QuickCodeSpace.ScreenV),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
         // Apple Segmented Picker (Files | Git) + Compact Action Icons
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -278,9 +288,8 @@ internal fun StudioScreen(
 
             StudioSection.GIT -> GitSection(state = state, runtimeReady = runtimeReady, dispatch = dispatch)
         }
-    }
-
-    if (showEditorSheet) {
+        }
+    } else {
         var pathInput by remember(state.openFilePath, editorNewMode) {
             mutableStateOf(
                 if (editorNewMode) {
@@ -293,6 +302,7 @@ internal fun StudioScreen(
         var editorContent by remember(state.openFilePath, state.openFileContent, editorNewMode) {
             mutableStateOf(if (editorNewMode) "" else state.openFileContent)
         }
+        val codeScroll = rememberScrollState()
 
         LaunchedEffect(state.openFileContent, state.openFilePath) {
             if (!editorNewMode && state.openFilePath == pathInput) {
@@ -300,48 +310,114 @@ internal fun StudioScreen(
             }
         }
 
-        ModalBottomSheet(
-            onDismissRequest = { showEditorSheet = false },
-            containerColor = QuickCodeColors.SurfaceCard,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(QuickCodeColors.Void)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
+            // Full-Screen IDE Editor Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(modifier = Modifier.size(36.dp), onClick = { showEditorSheet = false }) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Close Editor", tint = QuickCodeColors.InkPrimary)
+                }
+                if (editorNewMode) {
+                    OutlinedTextField(
+                        value = pathInput,
+                        onValueChange = { pathInput = it },
+                        label = { Text("File path") },
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                        singleLine = true,
+                    )
+                } else {
+                    Text(
+                        text = pathInput.substringAfterLast('/'),
+                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = QuickCodeColors.InkPrimary,
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                        maxLines = 1,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        onClick = {
+                            dispatch(QuickCodeIntent.AddAttachment(pathInput.substringAfterLast('/'), editorContent, AttachmentKind.FILE))
+                            dispatch(QuickCodeIntent.SelectTab(QuickCodeTab.VOICE))
+                            showEditorSheet = false
+                        },
+                    ) { Text("Ask AI", style = MaterialTheme.typography.labelSmall) }
+                    Button(
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        enabled = pathInput.isNotBlank(),
+                        onClick = {
+                            dispatch(QuickCodeIntent.SaveWorkspaceFile(pathInput, editorContent))
+                            showEditorSheet = false
+                        },
+                    ) { Text("Save", style = MaterialTheme.typography.labelSmall) }
+                }
+            }
+
+            // Monospace Line-Numbered Editor Canvas
+            Surface(
+                color = QuickCodeColors.Obsidian,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                val lines = remember(editorContent) { editorContent.lines().size.coerceAtLeast(1) }
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(codeScroll)
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = (1..lines).joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = QuickCodeColors.InkMuted.copy(alpha = 0.55f),
+                    )
+                    BasicTextField(
+                        value = editorContent,
+                        onValueChange = { editorContent = it },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            color = QuickCodeColors.InkPrimary,
+                        ),
+                        cursorBrush = SolidColor(QuickCodeColors.Accent),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            // Mobile Coding Keyboard Accessory Bar
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
-                    .padding(bottom = 24.dp)
-                    .imePadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = if (editorNewMode) "New File" else pathInput.substringAfterLast('/'),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = QuickCodeColors.InkPrimary,
-                )
-                OutlinedTextField(
-                    value = pathInput,
-                    onValueChange = { pathInput = it },
-                    label = { Text("Relative path in /root/workspace") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = editorContent,
-                    onValueChange = { editorContent = it },
-                    label = { Text("Content") },
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = 8,
-                    maxLines = 14,
-                )
-                Button(
-                    modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.ControlH),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    enabled = pathInput.isNotBlank(),
-                    onClick = {
-                        dispatch(QuickCodeIntent.SaveWorkspaceFile(pathInput, editorContent))
-                        showEditorSheet = false
-                    },
-                ) { Text("Save File") }
+                listOf("  " to "Tab", "{" to "{", "}" to "}", "(" to "(", ")" to ")", "[" to "[", "]" to "]", "/" to "/", ";" to ";", "=" to "=", "\"" to "\"", "_" to "_").forEach { (ins, lbl) ->
+                    Surface(
+                        color = QuickCodeColors.SurfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable { editorContent += ins },
+                    ) {
+                        Text(
+                            text = lbl,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            color = QuickCodeColors.InkPrimary,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -416,8 +492,13 @@ internal fun StudioScreen(
                     shape = QuickCodeCardDefaults.CompactShape,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 240.dp),
                 ) {
+                    val cleanedPty = remember(state.pty.transcript) {
+                        state.pty.transcript.lines()
+                            .filterNot { it.startsWith("groups: cannot find name for group ID") }
+                            .joinToString("\n")
+                    }
                     Text(
-                        text = state.pty.transcript,
+                        text = cleanedPty,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = QuickCodeColors.InkPrimary,
                         modifier = Modifier
@@ -425,6 +506,28 @@ internal fun StudioScreen(
                             .verticalScroll(ptyScroll)
                             .padding(10.dp),
                     )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("ls -la", "git status", "opencode --version").forEach { preset ->
+                        Surface(
+                            color = QuickCodeColors.SurfaceElevated,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.clickable(enabled = runtimeReady) {
+                                if (!state.pty.running) dispatch(QuickCodeIntent.PtyStart)
+                                dispatch(QuickCodeIntent.PtySend(preset))
+                            },
+                        ) {
+                            Text(
+                                text = preset,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = QuickCodeColors.Cyan,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = shellCmd,
@@ -690,11 +793,30 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
                                 Text(" Copy", style = MaterialTheme.typography.labelSmall)
                             }
                         }
+                        val diffAnnotated = remember(state.gitDiffText) {
+                            buildAnnotatedString {
+                                state.gitDiffText.take(8000).lines().forEachIndexed { idx, ln ->
+                                    val bg = when {
+                                        ln.startsWith("+") && !ln.startsWith("+++") -> QuickCodeColors.Emerald.copy(alpha = 0.14f)
+                                        ln.startsWith("-") && !ln.startsWith("---") -> QuickCodeColors.Coral.copy(alpha = 0.14f)
+                                        else -> Color.Transparent
+                                    }
+                                    val fg = when {
+                                        ln.startsWith("+") -> QuickCodeColors.Emerald
+                                        ln.startsWith("-") -> QuickCodeColors.Coral
+                                        ln.startsWith("@@") -> QuickCodeColors.Accent
+                                        else -> QuickCodeColors.InkPrimary
+                                    }
+                                    withStyle(SpanStyle(color = fg, background = bg)) {
+                                        append(if (idx > 0) "\n$ln" else ln)
+                                    }
+                                }
+                            }
+                        }
                         Text(
-                            text = state.gitDiffText.take(8000),
+                            text = diffAnnotated,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = QuickCodeColors.InkPrimary,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         )
                     }
                 }

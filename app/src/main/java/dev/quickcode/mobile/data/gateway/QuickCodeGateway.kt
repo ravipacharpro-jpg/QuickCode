@@ -108,6 +108,8 @@ internal class QuickCodeGateway(
     private val voiceReportedTaskIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val persistMutex = Mutex()
     private val agentVoiceTurnBuf = StringBuilder()
+    @Volatile private var voiceUserTurnActive = false
+    @Volatile private var lastUserVoiceAtMs = 0L
     @Volatile private var cachedAppNames: List<String> = emptyList()
     private fun nextMsgId(): String = "m-$sessionEpoch-${msgSeq.incrementAndGet()}"
     private fun nowHhMm(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
@@ -1342,6 +1344,7 @@ internal class QuickCodeGateway(
         }
         voiceActionRouter.reset()
         synchronized(agentVoiceTurnBuf) { agentVoiceTurnBuf.setLength(0) }
+        voiceUserTurnActive = false
         voiceDelegatedTitles.clear()
         voiceReportedTaskIds.clear()
         val latestHub = _snapshot.value.agyHub
@@ -1356,20 +1359,27 @@ internal class QuickCodeGateway(
                     if (phase == VoicePhase.INTERRUPTED || phase == VoicePhase.LISTENING) {
                         synchronized(agentVoiceTurnBuf) { agentVoiceTurnBuf.setLength(0) }
                     }
+                    if (phase == VoicePhase.SPEAKING || phase == VoicePhase.IDLE) {
+                        voiceUserTurnActive = false
+                    }
                     _snapshot.update { it.copy(voicePhase = phase, voiceStatusText = detail) }
                 },
                 onUserTranscript = { text, isFinal ->
                     val clean = text.trim()
+                    val now = System.currentTimeMillis()
                     if (isFinal) {
                         synchronized(agentVoiceTurnBuf) { agentVoiceTurnBuf.setLength(0) }
                     }
                     val statusVal = if (isFinal) "voice" else "voice-interim"
+                    val sameSpeechTurn = voiceUserTurnActive && (now - lastUserVoiceAtMs) < 7000L
+                    lastUserVoiceAtMs = now
+                    voiceUserTurnActive = true
                     _snapshot.update { cur ->
                         val last = cur.chatMessages.lastOrNull()
                         val updatePrevious = last != null &&
                             last.role == ChatRole.USER &&
                             last.senderLabel == "You (Voice)" &&
-                            (last.status == "voice-interim" ||
+                            (sameSpeechTurn || last.status == "voice-interim" ||
                                 (!isFinal && (clean.startsWith(last.text) || last.text.startsWith(clean))))
                         val updated = when {
                             clean.isEmpty() -> cur.chatMessages
@@ -1398,6 +1408,7 @@ internal class QuickCodeGateway(
                     }
                 },
                 onAgentTranscript = { text ->
+                    voiceUserTurnActive = false
                     val fullTurn = synchronized(agentVoiceTurnBuf) {
                         val merged = VoiceActionRouter.mergeVoiceTranscript(agentVoiceTurnBuf.toString(), text)
                         agentVoiceTurnBuf.setLength(0)

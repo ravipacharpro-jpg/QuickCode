@@ -83,6 +83,11 @@ type Runner interface {
 	Run(ctx context.Context, workspace, prompt string) (string, error)
 }
 
+type StreamingRunner interface {
+	Runner
+	RunStream(ctx context.Context, workspace, prompt string, onChunk func(string)) (string, error)
+}
+
 type CLIRunner struct {
 	Binary    string
 	HomeDir   string
@@ -95,6 +100,10 @@ func (c *CLIRunner) Resolve() string {
 }
 
 func (c *CLIRunner) Run(ctx context.Context, workspace, prompt string) (string, error) {
+	return c.RunStream(ctx, workspace, prompt, nil)
+}
+
+func (c *CLIRunner) RunStream(ctx context.Context, workspace, prompt string, onChunk func(string)) (string, error) {
 	bin := c.Resolve()
 	if bin == "" {
 		return "", fmt.Errorf("%s is not installed yet", c.Binary)
@@ -112,6 +121,21 @@ func (c *CLIRunner) Run(ctx context.Context, workspace, prompt string) (string, 
 	var outBuf, errBuf cappedBuffer
 	outBuf.limit = 512 << 10
 	errBuf.limit = 256 << 10
+	if onChunk != nil {
+		var lastPush time.Time
+		var pushMu sync.Mutex
+		outBuf.onWrite = func(snapshot string) {
+			pushMu.Lock()
+			due := time.Since(lastPush) >= 250*time.Millisecond
+			if due {
+				lastPush = time.Now()
+			}
+			pushMu.Unlock()
+			if due {
+				onChunk(strings.TrimSpace(snapshot))
+			}
+		}
+	}
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
@@ -148,32 +172,50 @@ func (c *CLIRunner) Run(ctx context.Context, workspace, prompt string) (string, 
 }
 
 type cappedBuffer struct {
-	limit int
-	buf   bytes.Buffer
+	mu      sync.Mutex
+	limit   int
+	buf     bytes.Buffer
+	onWrite func(string)
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
 	if b.limit <= 0 {
+		b.mu.Unlock()
 		return len(p), nil
 	}
 	if b.buf.Len()+len(p) <= b.limit {
-		return b.buf.Write(p)
+		_, _ = b.buf.Write(p)
+	} else {
+		keep := b.limit - len(p)
+		if keep <= 0 {
+			b.buf.Reset()
+			_, _ = b.buf.Write(p[len(p)-b.limit:])
+		} else {
+			cur := b.buf.Bytes()
+			tail := append([]byte(nil), cur[len(cur)-keep:]...)
+			b.buf.Reset()
+			_, _ = b.buf.Write(tail)
+			_, _ = b.buf.Write(p)
+		}
 	}
-	keep := b.limit - len(p)
-	if keep <= 0 {
-		b.buf.Reset()
-		b.buf.Write(p[len(p)-b.limit:])
-		return len(p), nil
+	cb := b.onWrite
+	var snap string
+	if cb != nil {
+		snap = b.buf.String()
 	}
-	cur := b.buf.Bytes()
-	tail := append([]byte(nil), cur[len(cur)-keep:]...)
-	b.buf.Reset()
-	b.buf.Write(tail)
-	b.buf.Write(p)
+	b.mu.Unlock()
+	if cb != nil {
+		cb(snap)
+	}
 	return len(p), nil
 }
 
-func (b *cappedBuffer) String() string { return b.buf.String() }
+func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func ResolveHomeDir(explicit string) string {
 	if s := strings.TrimSpace(explicit); s != "" {
@@ -602,7 +644,23 @@ func (r *Registry) Delegate(kind Kind, workspace, prompt string) (*Task, error) 
 
 	go func() {
 		defer cancel()
-		out, err := runner.Run(ctx, workspace, prompt)
+		var out string
+		var err error
+		if sr, isStream := runner.(StreamingRunner); isStream {
+			out, err = sr.RunStream(ctx, workspace, prompt, func(live string) {
+				if live == "" {
+					return
+				}
+				r.mu.Lock()
+				if t := r.tasks[id]; t != nil && t.Status == StatusRunning {
+					t.Output = live
+					t.UpdatedAt = time.Now().UTC()
+				}
+				r.mu.Unlock()
+			})
+		} else {
+			out, err = runner.Run(ctx, workspace, prompt)
+		}
 		r.mu.Lock()
 		t := r.tasks[id]
 		if t == nil {

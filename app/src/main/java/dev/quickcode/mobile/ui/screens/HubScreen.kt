@@ -38,9 +38,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
@@ -59,6 +60,8 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -162,139 +165,6 @@ internal fun HubScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 1. Unified Apple Control Strip (Agent · History · New Chat · Voice)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = QuickCodeSpace.ScreenH),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                color = QuickCodeColors.SurfaceCard,
-                border = QuickCodeCardDefaults.Border,
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                    .height(34.dp)
-                    .weight(1f, fill = false)
-                    .clickable { showControlSheet = true },
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text(
-                        text = if (state.selectedAgent == AgentKind.OPENCODE) {
-                            "OpenCode · ${shortModelName(state.openCode.activeModel)}"
-                        } else {
-                            state.selectedAgent.title
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = QuickCodeColors.InkPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 175.dp),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Switch agent",
-                        tint = QuickCodeColors.InkMuted,
-                        modifier = Modifier.size(15.dp),
-                    )
-                }
-            }
-
-            Spacer(Modifier.weight(1f))
-
-            if (runtimeReady && agyInstalled) {
-                Surface(
-                    color = if (inCall) QuickCodeColors.Coral else QuickCodeColors.AccentDim,
-                    border = BorderStroke(0.75.dp, (if (inCall) QuickCodeColors.Coral else QuickCodeColors.Accent).copy(alpha = 0.45f)),
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clickable {
-                            if (hub.loggedIn) dispatch(QuickCodeIntent.ToggleVoiceCall)
-                            else showControlSheet = true
-                        },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (inCall) Icons.Rounded.CallEnd else Icons.Rounded.Call,
-                            contentDescription = "Live Voice",
-                            tint = if (inCall) QuickCodeColors.Void else QuickCodeColors.Accent,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = if (inCall) "End" else "Voice",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (inCall) QuickCodeColors.Void else QuickCodeColors.Accent,
-                        )
-                    }
-                }
-            }
-
-            Surface(
-                color = QuickCodeColors.SurfaceCard,
-                border = QuickCodeCardDefaults.Border,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clickable { dispatch(QuickCodeIntent.NewChat()) },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "New Chat",
-                        tint = QuickCodeColors.Accent,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-
-            Surface(
-                color = QuickCodeColors.SurfaceCard,
-                border = QuickCodeCardDefaults.Border,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clickable { showHistorySheet = true },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = "Chat History",
-                        tint = QuickCodeColors.InkPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-            }
-
-            Surface(
-                color = QuickCodeColors.SurfaceCard,
-                border = QuickCodeCardDefaults.Border,
-                shape = CircleShape,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clickable { showControlSheet = true },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = "Settings",
-                        tint = QuickCodeColors.InkPrimary,
-                        modifier = Modifier.size(17.dp),
-                    )
-                }
-            }
-        }
-
         AnimatedVisibility(visible = state.userNotice.isNotBlank()) {
             Surface(
                 color = QuickCodeColors.SurfaceElevated,
@@ -540,15 +410,14 @@ internal fun HubScreen(
                 }
                 items(
                     listOf(
-                        "Check workspace files & git status",
-                        "Inspect installed CLI agents",
-                        "Open Chrome or inspect phone screen",
+                        "Inspect workspace & check git status",
+                        "Run project tests and fix any errors",
+                        "List installed CLI tools & check phone screen",
                     ),
                 ) { suggestion ->
                     Surface(
                         color = QuickCodeColors.SurfaceCard,
-                        border = QuickCodeCardDefaults.Border,
-                        shape = QuickCodeCardDefaults.Shape,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = runtimeReady) {
@@ -562,7 +431,7 @@ internal fun HubScreen(
                                 lineHeight = state.chatTextSize.lineHeightSp.sp,
                             ),
                             color = QuickCodeColors.InkPrimary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         )
                     }
                 }
@@ -573,8 +442,8 @@ internal fun HubScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 items(state.chatMessages, key = { it.id }) { msg ->
                     ChatBubbleItem(
@@ -589,12 +458,87 @@ internal fun HubScreen(
                             (msg.error.contains("authentication", ignoreCase = true) && state.selectedAgent == AgentKind.ANTIGRAVITY),
                         onGoogleLogin = { dispatch(QuickCodeIntent.StartGoogleLogin) },
                         onSwitchOpenCode = { dispatch(QuickCodeIntent.SelectAgent(AgentKind.OPENCODE)) },
+                        onFixError = { errTxt ->
+                            dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt("Fix this error cleanly and verify:\n$errTxt"))
+                        },
                         onCopy = { copyToClipboard("QuickCode", listOf(msg.text, msg.error).filter { it.isNotBlank() }.joinToString("\n")) },
                         onCopyCode = { snippet -> copyToClipboard("QuickCode Snippet", snippet) },
                         onStop = { msg.linkedTaskId?.let { dispatch(QuickCodeIntent.StopTask(it)) } },
                         onRetry = { dispatch(QuickCodeIntent.RetryChatMessage(msg.id)) },
                         onDelete = { dispatch(QuickCodeIntent.DeleteChatMessage(msg.id)) },
                     )
+                }
+            }
+        }
+
+        // @ Workspace File Popup
+        val atToken = promptText.substringAfterLast('@', "")
+        val showAtPopup = '@' in promptText && !promptText.endsWith(' ') && state.files.isNotEmpty()
+        if (showAtPopup) {
+            val matchedFiles = state.files
+                .filter { !it.isDirectory && (atToken.isBlank() || it.name.contains(atToken, ignoreCase = true)) }
+                .take(4)
+            if (matchedFiles.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    matchedFiles.forEach { entry ->
+                        Surface(
+                            color = QuickCodeColors.SurfaceElevated,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.clickable {
+                                val prefix = promptText.substringBeforeLast('@')
+                                promptText = "$prefix@${entry.relativePath} "
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Rounded.Description, contentDescription = null, tint = QuickCodeColors.Accent, modifier = Modifier.size(13.dp))
+                                Text(entry.name, style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // / Slash Quick Commands Popup
+        if (promptText.startsWith("/") && promptText.length <= 16) {
+            val commands = listOf(
+                "/test" to "Run the project test suite in /root/workspace and summarize results.",
+                "/git" to "Inspect git status and uncommitted diff in /root/workspace.",
+                "/fix" to "Check recent errors in /root/workspace and fix them.",
+                "/explain" to "Explain the architecture of the current workspace concisely.",
+            ).filter { it.first.startsWith(promptText.trim(), ignoreCase = true) }
+            if (commands.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    commands.forEach { (cmd, expanded) ->
+                        Surface(
+                            color = QuickCodeColors.AccentDim,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.clickable { promptText = expanded },
+                        ) {
+                            Text(
+                                text = cmd,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = QuickCodeColors.Accent,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -665,50 +609,81 @@ internal fun HubScreen(
             }
         }
 
-        // 4. Apple iMessage Unified Pill Composer (Attach · Text · Send cleanly aligned)
-        HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.55f), thickness = 0.5.dp)
-        Box(
+        // 4. AntiGem Two-Tier Floating Composer (Mode Strip + Input + [+ | Agent·Model | Voice | Send])
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(QuickCodeColors.Obsidian)
-                .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 10.dp),
+                .background(QuickCodeColors.Void)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Subtle AntiGem Mode / Quick Chips Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val activeMode = if (state.selectedAgent == AgentKind.OPENCODE) state.openCode.mode.replaceFirstChar { it.uppercase() } else state.agyConfig.mode
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.clickable {
+                        if (state.selectedAgent == AgentKind.OPENCODE) {
+                            val next = if (state.openCode.mode == "build") "plan" else "build"
+                            dispatch(QuickCodeIntent.ConfigureOpenCode(model = state.openCode.activeModel, mode = next))
+                        } else {
+                            showControlSheet = true
+                        }
+                    },
+                ) {
+                    Text(
+                        text = activeMode,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = QuickCodeColors.InkPrimary,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                    )
+                }
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.clickable { promptText = if (promptText.endsWith("@")) promptText else "$promptText@" },
+                ) {
+                    Text("@File", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                }
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.clickable { promptText = "/" },
+                ) {
+                    Text("/Cmd", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                }
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.clickable { showHistorySheet = true },
+                ) {
+                    Text("History", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                }
+            }
+
             Surface(
                 color = QuickCodeColors.SurfaceCard,
                 border = QuickCodeCardDefaults.Border,
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Surface(
-                        color = QuickCodeColors.SurfaceElevated,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clickable(enabled = runtimeReady) { showAttachSheet = true },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Attach",
-                                tint = QuickCodeColors.InkPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .clipToBounds()
-                            .padding(horizontal = 2.dp, vertical = 6.dp),
+                            .fillMaxWidth()
+                            .clipToBounds(),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         val composerStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -717,7 +692,7 @@ internal fun HubScreen(
                         )
                         if (promptText.isEmpty()) {
                             Text(
-                                text = "Ask ${state.selectedAgent.title}…",
+                                text = "Reply to ${state.selectedAgent.title}, @file, or /cmd…",
                                 style = composerStyle,
                                 color = QuickCodeColors.InkMuted,
                                 maxLines = 1,
@@ -729,29 +704,124 @@ internal fun HubScreen(
                             onValueChange = { promptText = it },
                             textStyle = composerStyle.copy(color = QuickCodeColors.InkPrimary),
                             cursorBrush = SolidColor(QuickCodeColors.Accent),
-                            maxLines = 4,
+                            maxLines = 5,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
 
-                    val canSend = (promptText.isNotBlank() || state.pendingAttachments.isNotEmpty()) && runtimeReady
-                    Surface(
-                        color = if (canSend) QuickCodeColors.Accent else QuickCodeColors.SurfaceElevated,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clickable(enabled = canSend) {
-                                dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt(promptText))
-                                promptText = ""
-                            },
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = "Send",
-                                tint = if (canSend) QuickCodeColors.Void else QuickCodeColors.InkMuted,
-                                modifier = Modifier.size(17.dp),
-                            )
+                        Surface(
+                            color = QuickCodeColors.SurfaceElevated,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clickable(enabled = runtimeReady) { showAttachSheet = true },
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "Attach",
+                                    tint = QuickCodeColors.InkPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = QuickCodeColors.SurfaceElevated,
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clickable { showControlSheet = true },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = if (state.selectedAgent == AgentKind.OPENCODE) {
+                                        "OpenCode · ${shortModelName(state.openCode.activeModel)}"
+                                    } else {
+                                        state.selectedAgent.title
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = QuickCodeColors.InkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 170.dp),
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Switch Model",
+                                    tint = QuickCodeColors.InkMuted,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        if (runtimeReady && agyInstalled) {
+                            Surface(
+                                color = if (inCall) QuickCodeColors.Coral else QuickCodeColors.SurfaceElevated,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clickable {
+                                        if (hub.loggedIn) dispatch(QuickCodeIntent.ToggleVoiceCall)
+                                        else showControlSheet = true
+                                    },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (inCall) Icons.Rounded.CallEnd else Icons.Rounded.Mic,
+                                        contentDescription = "Live Voice",
+                                        tint = if (inCall) QuickCodeColors.Void else QuickCodeColors.Accent,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        val runningTaskId = state.tasks.firstOrNull { it.status == "running" }?.id
+                        val canSend = (promptText.isNotBlank() || state.pendingAttachments.isNotEmpty()) && runtimeReady
+                        if (!canSend && runningTaskId != null) {
+                            Surface(
+                                color = QuickCodeColors.Coral.copy(alpha = 0.2f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clickable { dispatch(QuickCodeIntent.StopTask(runningTaskId)) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = QuickCodeColors.Coral, modifier = Modifier.size(17.dp))
+                                }
+                            }
+                        } else {
+                            Surface(
+                                color = if (canSend) QuickCodeColors.Accent else QuickCodeColors.SurfaceElevated,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clickable(enabled = canSend) {
+                                        dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt(promptText))
+                                        promptText = ""
+                                    },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ArrowUpward,
+                                        contentDescription = "Send",
+                                        tint = if (canSend) QuickCodeColors.Void else QuickCodeColors.InkMuted,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1289,6 +1359,7 @@ private fun ChatBubbleItem(
     showGoogleLoginRecovery: Boolean,
     onGoogleLogin: () -> Unit,
     onSwitchOpenCode: () -> Unit,
+    onFixError: (String) -> Unit,
     onCopy: () -> Unit,
     onCopyCode: (String) -> Unit,
     onStop: () -> Unit,
@@ -1297,8 +1368,8 @@ private fun ChatBubbleItem(
 ) {
     val isUser = message.role == ChatRole.USER
 
-    // Sleek Apple minimal indicator pill while task is running without streamed text yet
-    if (!isUser && message.status == "running" && message.text.isBlank() && message.error.isBlank()) {
+    // AntiGem-style live step/progress pill while task runs (shows live streamed line when available!)
+    if (!isUser && message.status == "running" && message.error.isBlank()) {
         val pulse = rememberInfiniteTransition(label = "work")
         val dotAlpha by pulse.animateFloat(
             initialValue = 0.35f,
@@ -1306,24 +1377,22 @@ private fun ChatBubbleItem(
             animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
             label = "dotAlpha",
         )
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Start,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Surface(
-                color = QuickCodeColors.SurfaceCard,
-                border = QuickCodeCardDefaults.Border,
-                shape = RoundedCornerShape(999.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(7.dp)
                             .clip(CircleShape)
                             .background(QuickCodeColors.Cyan.copy(alpha = dotAlpha)),
                     )
@@ -1331,146 +1400,166 @@ private fun ChatBubbleItem(
                         text = "${message.senderLabel} · Working",
                         style = MaterialTheme.typography.labelMedium,
                         color = QuickCodeColors.InkMuted,
-                        maxLines = 1,
                     )
-                    if (message.linkedTaskId != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(QuickCodeColors.Coral.copy(alpha = 0.14f))
-                                .clickable(onClick = onStop)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = "Stop",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = QuickCodeColors.Coral,
-                            )
-                        }
+                }
+                if (message.linkedTaskId != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(QuickCodeColors.Coral.copy(alpha = 0.14f))
+                            .clickable(onClick = onStop)
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                    ) {
+                        Text("Stop", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.Coral)
                     }
+                }
+            }
+            if (message.text.isNotBlank()) {
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = message.text.takeLast(900),
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = QuickCodeColors.InkMuted,
+                        modifier = Modifier.padding(10.dp),
+                    )
                 }
             }
         }
         return
     }
 
-    val bubbleShape = if (isUser) {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)
-    } else {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp)
+    if (isUser) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Surface(
+                color = QuickCodeColors.SurfaceElevated,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.widthIn(min = 56.dp, max = 310.dp),
+            ) {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = textSize.sp.sp,
+                        lineHeight = textSize.lineHeightSp.sp,
+                    ),
+                    color = QuickCodeColors.InkPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                )
+            }
+        }
+        return
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+    // AntiGem Editorial Assistant Stream (borderless, crisp spacing, inline action header)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Surface(
-            color = if (isUser) QuickCodeColors.AccentDim else QuickCodeColors.SurfaceCard,
-            border = BorderStroke(0.75.dp, if (isUser) QuickCodeColors.Accent.copy(alpha = 0.35f) else QuickCodeColors.SurfaceBorder),
-            shape = bubbleShape,
-            modifier = if (isUser) Modifier.widthIn(min = 96.dp, max = 300.dp) else Modifier.fillMaxWidth(0.94f),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = if (isUser) Modifier else Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = message.senderLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isUser) QuickCodeColors.Accent else QuickCodeColors.Cyan,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                        if (message.status.isNotBlank() && !isUser && message.status !in setOf("completed", "voice")) {
-                            Text(
-                                text = "· ${message.status.replaceFirstChar { it.uppercase() }}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (message.status == "failed") QuickCodeColors.Coral else QuickCodeColors.Amber,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (message.status == "running" && message.linkedTaskId != null) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(QuickCodeColors.Coral.copy(alpha = 0.14f))
-                                    .clickable(onClick = onStop)
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                            ) {
-                                Text("Stop", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.Coral)
-                            }
-                        }
-                        if (message.timestamp.isNotBlank()) {
-                            Text(message.timestamp, style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted)
-                        }
-                        if (!isUser && message.status == "failed") {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Retry",
-                                tint = QuickCodeColors.Accent,
-                                modifier = Modifier.size(14.dp).clickable(onClick = onRetry),
-                            )
-                        }
-                        if (!isUser && (message.text.isNotBlank() || message.error.isNotBlank())) {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentCopy,
-                                contentDescription = "Copy message",
-                                tint = QuickCodeColors.InkMuted,
-                                modifier = Modifier.size(14.dp).clickable(onClick = onCopy),
-                            )
-                        }
-                    }
-                }
-
-                if (message.text.isNotBlank()) {
-                    FormattedChatText(
-                        raw = message.text,
-                        textSize = textSize,
-                        baseColor = QuickCodeColors.InkPrimary,
-                        onCopyCode = onCopyCode,
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                message.status == "failed" -> QuickCodeColors.Coral
+                                message.senderLabel == "Automation" -> QuickCodeColors.Emerald
+                                else -> QuickCodeColors.Accent
+                            },
+                        ),
+                )
+                Text(
+                    text = message.senderLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = QuickCodeColors.InkMuted,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                if (message.status.isNotBlank() && message.status !in setOf("completed", "voice")) {
+                    Text(
+                        text = "· ${message.status.replaceFirstChar { it.uppercase() }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (message.status == "failed") QuickCodeColors.Coral else QuickCodeColors.Amber,
                     )
                 }
+            }
 
-                if (message.error.isNotBlank()) {
-                    Surface(
-                        color = Color(0xFF28121B),
-                        border = BorderStroke(0.75.dp, QuickCodeColors.Coral.copy(alpha = 0.45f)),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(message.error, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Coral)
-                            if (showGoogleLoginRecovery || showOpenCodeRecovery) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (showGoogleLoginRecovery) {
-                                        Button(
-                                            modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                            onClick = onGoogleLogin,
-                                        ) { Text("Sign in Google", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-                                    }
-                                    if (showOpenCodeRecovery) {
-                                        OutlinedButton(
-                                            modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                            onClick = onSwitchOpenCode,
-                                        ) { Text("Use OpenCode", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-                                    }
-                                }
-                            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (message.status == "failed") {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Retry",
+                        tint = QuickCodeColors.Accent,
+                        modifier = Modifier.size(15.dp).clickable(onClick = onRetry),
+                    )
+                }
+                if (message.text.isNotBlank() || message.error.isNotBlank()) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy message",
+                        tint = QuickCodeColors.InkMuted.copy(alpha = 0.75f),
+                        modifier = Modifier.size(14.dp).clickable(onClick = onCopy),
+                    )
+                }
+            }
+        }
+
+        if (message.text.isNotBlank()) {
+            FormattedChatText(
+                raw = message.text,
+                textSize = textSize,
+                baseColor = QuickCodeColors.InkPrimary,
+                onCopyCode = onCopyCode,
+            )
+        }
+
+        if (message.error.isNotBlank()) {
+            Surface(
+                color = Color(0xFF28121B),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(message.error, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Coral)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            onClick = { onFixError(message.error) },
+                        ) {
+                            Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Fix with AI", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        if (showGoogleLoginRecovery) {
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                onClick = onGoogleLogin,
+                            ) { Text("Sign in Google", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                        } else if (showOpenCodeRecovery) {
+                            OutlinedButton(
+                                modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                onClick = onSwitchOpenCode,
+                            ) { Text("Use OpenCode", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
                         }
                     }
                 }
@@ -1540,16 +1629,48 @@ private fun FormattedChatText(
                                 Text("Copy", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.Accent)
                             }
                         }
-                        Text(
-                            text = chunk,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = (textSize.sp - 1f).coerceAtLeast(11f).sp,
-                                lineHeight = (textSize.lineHeightSp - 1.5f).coerceAtLeast(15f).sp,
-                            ),
-                            color = QuickCodeColors.Cyan,
-                            modifier = Modifier.padding(10.dp),
-                        )
+                        if (lang == "diff") {
+                            val diffAnnotated = remember(chunk) {
+                                buildAnnotatedString {
+                                    chunk.lines().forEachIndexed { idx, ln ->
+                                        val bg = when {
+                                            ln.startsWith("+") && !ln.startsWith("+++") -> QuickCodeColors.Emerald.copy(alpha = 0.14f)
+                                            ln.startsWith("-") && !ln.startsWith("---") -> QuickCodeColors.Coral.copy(alpha = 0.14f)
+                                            else -> Color.Transparent
+                                        }
+                                        val fg = when {
+                                            ln.startsWith("+") -> QuickCodeColors.Emerald
+                                            ln.startsWith("-") -> QuickCodeColors.Coral
+                                            ln.startsWith("@@") -> QuickCodeColors.Accent
+                                            else -> QuickCodeColors.InkPrimary
+                                        }
+                                        withStyle(SpanStyle(color = fg, background = bg)) {
+                                            append(if (idx > 0) "\n$ln" else ln)
+                                        }
+                                    }
+                                }
+                            }
+                            Text(
+                                text = diffAnnotated,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = (textSize.sp - 1f).coerceAtLeast(11f).sp,
+                                    lineHeight = (textSize.lineHeightSp - 1.5f).coerceAtLeast(15f).sp,
+                                ),
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp),
+                            )
+                        } else {
+                            Text(
+                                text = chunk,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = (textSize.sp - 1f).coerceAtLeast(11f).sp,
+                                    lineHeight = (textSize.lineHeightSp - 1.5f).coerceAtLeast(15f).sp,
+                                ),
+                                color = QuickCodeColors.Cyan,
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp),
+                            )
+                        }
                     }
                 }
             } else {
