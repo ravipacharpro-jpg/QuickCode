@@ -534,6 +534,7 @@ internal class QuickCodeGateway(
                 it.copy(
                     runtime = RuntimeStatusUi(
                         phase = BootstrapPhase.READY,
+                        daemonHealthy = true,
                         message = "$releaseName + quickcode-agentd active",
                         progress = 1f,
                         releaseName = releaseName,
@@ -563,6 +564,7 @@ internal class QuickCodeGateway(
                 it.copy(
                     runtime = it.runtime.copy(
                         phase = BootstrapPhase.FAILED,
+                        daemonHealthy = false,
                         message = err.message ?: "agentd boot failed",
                         error = err.message ?: "agentd boot failed",
                     ),
@@ -585,6 +587,13 @@ internal class QuickCodeGateway(
         endpoint ?: return
 
         val agentsRaw = runCatching { getDaemon("/api/agents" + if (probeVersions) "?probe=1" else "") }.getOrNull()
+        _snapshot.update { cur ->
+            if (cur.runtime.phase == BootstrapPhase.READY && cur.runtime.daemonHealthy != (agentsRaw != null)) {
+                cur.copy(runtime = cur.runtime.copy(daemonHealthy = agentsRaw != null))
+            } else {
+                cur
+            }
+        }
         val hubRaw = runCatching { getDaemon("/api/agy/hub/status") }.getOrNull()
         val loginRaw = runCatching { getDaemon("/api/agy/auth/login") }.getOrNull()
         val channelsRaw = runCatching { getDaemon("/api/channels/config") }.getOrNull()

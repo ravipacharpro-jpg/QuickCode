@@ -84,15 +84,17 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                     )
 
                     val inCall = state.voicePhase != VoicePhase.IDLE
+                    val isReady = state.runtime.phase == BootstrapPhase.READY && state.runtime.daemonHealthy
                     val dotColor = when {
                         inCall -> QuickCodeColors.Cyan
-                        state.runtime.phase == BootstrapPhase.READY -> QuickCodeColors.Accent
+                        isReady -> QuickCodeColors.Accent
                         state.runtime.phase == BootstrapPhase.FAILED -> QuickCodeColors.Coral
                         else -> QuickCodeColors.Amber
                     }
                     val statusLabel = when {
                         inCall -> "Live Voice"
-                        state.runtime.phase == BootstrapPhase.READY -> "Ready"
+                        isReady -> "Ready"
+                        state.runtime.phase == BootstrapPhase.READY -> "Reconnecting"
                         state.runtime.phase == BootstrapPhase.FAILED -> "Error"
                         else -> "Starting"
                     }

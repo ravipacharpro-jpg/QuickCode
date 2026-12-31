@@ -50,9 +50,9 @@ internal class QuickCodeOverlayHost(private val context: Context) {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = dp(240)
+            gravity = Gravity.TOP or Gravity.END
+            x = dp(12)
+            y = dp(380)
         }
 
         var downX = 0f
@@ -204,6 +204,12 @@ internal class QuickCodeOverlayHost(private val context: Context) {
 
         if (safeAdd(container, params)) {
             sheetView = container
+        }
+    }
+
+    fun setForegroundSuppressed(suppressed: Boolean) {
+        if (sheetView == null) {
+            orbView?.visibility = if (suppressed) View.GONE else View.VISIBLE
         }
     }
 

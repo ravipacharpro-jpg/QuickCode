@@ -359,7 +359,7 @@ internal fun PhoneScreen(
                     OutlinedButton(
                         modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
                         onClick = { dispatch(QuickCodeIntent.OpenAccessibilitySettings) },
-                    ) { Text("Accessibility", maxLines = 1) }
+                    ) { Text("Settings", maxLines = 1) }
                     OutlinedButton(
                         modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
                         onClick = { dispatch(QuickCodeIntent.ToggleVirtualScreen(!state.virtualScreen.active)) },

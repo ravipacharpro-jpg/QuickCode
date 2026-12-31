@@ -50,6 +50,7 @@ enum class BootstrapPhase {
 
 data class RuntimeStatusUi(
     val phase: BootstrapPhase = BootstrapPhase.CHECKING,
+    val daemonHealthy: Boolean = false,
     val message: String = "Inspecting Ubuntu PRoot environment…",
     val progress: Float = 0f,
     val releaseName: String = "",

@@ -85,7 +85,7 @@ internal fun AgentsScreen(
                     )
                     Text(
                         text = if (state.selectedAgent == AgentKind.OPENCODE && state.openCode.noKeyReady) {
-                            "Active: OpenCode (${state.openCode.activeModel.removePrefix("opencode/")})"
+                            "Active: OpenCode (${shortModelName(state.openCode.activeModel)})"
                         } else {
                             "Active: ${state.selectedAgent.title}"
                         },
@@ -110,7 +110,7 @@ internal fun AgentsScreen(
             val statusText = when {
                 item.installing -> "Installing (${item.installStage})…"
                 item.kind == AgentKind.OPENCODE && item.installed ->
-                    "No API key • ${state.openCode.activeModel.removePrefix("opencode/")}"
+                    "No API key • ${shortModelName(state.openCode.activeModel)}"
                 item.kind == AgentKind.ANTIGRAVITY && item.installed ->
                     if (state.agyHub.loggedIn) "Signed in • Live Voice ready" else "Installed • Sign in for Voice"
                 item.installed -> item.version.ifBlank { "Ready" }

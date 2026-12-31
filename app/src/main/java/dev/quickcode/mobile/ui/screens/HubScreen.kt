@@ -164,7 +164,7 @@ internal fun HubScreen(
                         color = QuickCodeColors.InkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 200.dp),
+                        modifier = Modifier.widthIn(max = 235.dp),
                     )
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -760,9 +760,25 @@ private fun FormattedChatText(raw: String, baseColor: Color) {
                     )
                 }
             } else {
-                val annotated = remember(chunk) {
+                val displayChunk = remember(chunk) {
+                    chunk.lines()
+                        .filterNot { line ->
+                            val t = line.trim()
+                            t.startsWith("|") && t.all { it == '|' || it == '-' || it == ':' || it == ' ' }
+                        }
+                        .joinToString("\n") { line ->
+                            val trimmed = line.trimStart()
+                            when {
+                                trimmed.startsWith("### ") -> "**${trimmed.removePrefix("### ").trim()}**"
+                                trimmed.startsWith("## ") -> "**${trimmed.removePrefix("## ").trim()}**"
+                                trimmed.startsWith("# ") -> "**${trimmed.removePrefix("# ").trim()}**"
+                                else -> line
+                            }
+                        }
+                }
+                val annotated = remember(displayChunk) {
                     buildAnnotatedString {
-                        val inlineParts = chunk.split("`")
+                        val inlineParts = displayChunk.split("`")
                         inlineParts.forEachIndexed { i, part ->
                             if (i % 2 == 1 && i < inlineParts.lastIndex) {
                                 withStyle(
@@ -800,9 +816,21 @@ private fun FormattedChatText(raw: String, baseColor: Color) {
     }
 }
 
-private fun shortModelName(raw: String): String {
-    val trimmed = raw.removePrefix("opencode/").removeSuffix("-free")
-    return if (trimmed.length <= 16) trimmed else trimmed.take(15) + "…"
+internal fun shortModelName(raw: String): String {
+    val clean = raw.removePrefix("opencode/").trim()
+    return when {
+        clean.startsWith("deepseek-v4.1") -> "DeepSeek 4.1"
+        clean.startsWith("mimo-v2.6") -> "MiMo 2.6"
+        clean.startsWith("nemotron-3.5") -> "Nemotron 3.5"
+        clean.startsWith("big-pickle") -> "Big Pickle"
+        else -> clean.removeSuffix("-free").let { if (it.length <= 16) it else it.take(15) + "…" }
+    }
+}
+
+private fun formatElapsed(ms: Long): String = when {
+    ms <= 0L -> ""
+    ms < 1000L -> "${ms}ms"
+    else -> String.format(java.util.Locale.US, "%.1fs", ms / 1000.0)
 }
 
 @Composable
@@ -836,14 +864,17 @@ private fun WorkedCardRow(
                     modifier = Modifier.size(15.dp),
                 )
                 Text(
-                    text = "Worked ${card.elapsedMs}ms • ${card.toolName}",
+                    text = card.status,
                     style = MaterialTheme.typography.labelMedium,
-                    color = QuickCodeColors.InkMuted,
+                    color = if (failed) QuickCodeColors.Coral else QuickCodeColors.InkPrimary,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(card.status, style = MaterialTheme.typography.labelSmall, color = if (failed) QuickCodeColors.Coral else QuickCodeColors.Cyan)
+                val durText = formatElapsed(card.elapsedMs)
+                if (durText.isNotEmpty()) {
+                    Text(durText, style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted)
+                }
                 Icon(
                     imageVector = if (card.expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     contentDescription = "Expand",
@@ -851,14 +882,23 @@ private fun WorkedCardRow(
                     modifier = Modifier.size(16.dp),
                 )
             }
-            if (card.expanded && card.detail.isNotBlank()) {
+            if (card.expanded && (card.detail.isNotBlank() || card.toolName.isNotBlank())) {
                 Surface(
                     color = QuickCodeColors.SurfaceElevated,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = card.toolName,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = QuickCodeColors.Cyan,
+                            )
                             Icon(
                                 imageVector = Icons.Rounded.ContentCopy,
                                 contentDescription = "Copy detail",
@@ -866,12 +906,14 @@ private fun WorkedCardRow(
                                 modifier = Modifier.size(14.dp).clickable(onClick = onCopy),
                             )
                         }
-                        SelectionContainer {
-                            Text(
-                                text = card.detail.take(1200),
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                color = QuickCodeColors.InkPrimary,
-                            )
+                        if (card.detail.isNotBlank()) {
+                            SelectionContainer {
+                                Text(
+                                    text = card.detail.take(1200),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = QuickCodeColors.InkPrimary,
+                                )
+                            }
                         }
                     }
                 }

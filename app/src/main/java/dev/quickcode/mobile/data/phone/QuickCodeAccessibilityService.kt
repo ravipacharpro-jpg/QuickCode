@@ -98,8 +98,12 @@ class QuickCodeAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isNotBlank() && pkg != packageName) {
-            _state.value = _state.value.copy(foregroundPackage = pkg)
+        if (pkg.isNotBlank()) {
+            val insideSelf = (pkg == packageName)
+            mainHandler.post { overlayHost?.setForegroundSuppressed(insideSelf) }
+            if (!insideSelf) {
+                _state.value = _state.value.copy(foregroundPackage = pkg)
+            }
         }
         snapshotTick.incrementAndGet()
     }

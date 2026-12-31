@@ -272,7 +272,7 @@ internal fun StudioScreen(
             ) {
                 Text("Developer Tools", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
                 Text(
-                    text = "Agents run commands autonomously. Switch here only when you need manual Git, Channels, or Advanced Console.",
+                    text = "Manual workspace tools (agents run autonomously via MCP).",
                     style = MaterialTheme.typography.bodySmall,
                     color = QuickCodeColors.InkMuted,
                 )
