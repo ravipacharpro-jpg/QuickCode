@@ -30,8 +30,10 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -107,6 +109,23 @@ internal class QuickCodeVoiceEngine(context: Context) {
         Result.failure(IllegalStateException("agy voice hub health check timed out (503 warming up)"))
     }
 
+    private suspend fun createCascadeConversation(hubBaseUrl: String, csrfToken: String): String? = withContext(Dispatchers.IO) {
+        val base = hubBaseUrl.trimEnd('/')
+        val body = """{"source":1}""".toRequestBody("application/json; charset=utf-8".toMediaType())
+        val req = Request.Builder()
+            .url("$base/exa.language_server_pb.LanguageServerService/StartCascade")
+            .header("Content-Type", "application/json")
+            .apply { if (csrfToken.isNotBlank()) header("x-codeium-csrf-token", csrfToken) }
+            .post(body)
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                org.json.JSONObject(resp.body.string()).optString("cascadeId").takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
     suspend fun startCall(
         hubBaseUrl: String,
         csrfToken: String,
@@ -132,6 +151,8 @@ internal class QuickCodeVoiceEngine(context: Context) {
             return
         }
 
+        val activeCid = createCascadeConversation(hubBaseUrl, csrfToken) ?: conversationId
+
         configureAudioRouting(outputRoute)
         startPlayerThread()
         val preRollBuffer = PreRollRingBuffer(PRE_ROLL_BYTES)
@@ -140,7 +161,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
         val wsBase = hubBaseUrl.trimEnd('/')
             .replaceFirst("http://", "ws://")
             .replaceFirst("https://", "wss://")
-        val wsUrl = "$wsBase/voice/ws?conversation_id=$conversationId&sample_rate=$MIC_SAMPLE_RATE&voice=$voiceName"
+        val wsUrl = "$wsBase/voice/ws?conversation_id=$activeCid&sample_rate=$MIC_SAMPLE_RATE&voice=$voiceName"
 
         val req = Request.Builder()
             .url(wsUrl)

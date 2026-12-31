@@ -949,7 +949,7 @@ internal class QuickCodeGateway(
     }
 
     private suspend fun toggleVoiceCall() {
-        if (voice.isRunning) {
+        if (voice.isRunning || _snapshot.value.voicePhase != VoicePhase.IDLE) {
             voice.stopCall()
             _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE, voiceStatusText = "Call ended") }
             return

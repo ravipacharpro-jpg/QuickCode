@@ -126,22 +126,57 @@ func (s *Supervisor) hubEnv(appData string) []string {
 	return env
 }
 
-// syncVoiceAuth mirrors agy login's unified OAuth token into QuickCode's
-// isolated app-data dir; agy login writes to its default antigravity-cli dir.
+// syncVoiceAuth mirrors agy login's unified OAuth token across QuickCode's
+// isolated app-data dir and file-based fallback paths (~/.gemini/jetski-standalone-oauth-token*),
+// which agy --hub reads in headless/PRoot environments with no D-Bus keyring.
 func (s *Supervisor) syncVoiceAuth() {
 	gemDir := filepath.Join(s.homeDir, ".gemini")
-	for _, name := range []string{"antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"} {
-		src := filepath.Join(gemDir, "antigravity-cli", name)
-		dst := filepath.Join(gemDir, "quickcode", name)
-		data, err := os.ReadFile(src)
-		if err != nil || len(data) == 0 {
-			continue
+	_ = os.MkdirAll(gemDir, 0o700)
+	_ = os.Chmod(gemDir, 0o700)
+
+	sources := []string{
+		filepath.Join(gemDir, "quickcode", "antigravity-oauth-token-unified"),
+		filepath.Join(gemDir, "antigravity-cli", "antigravity-oauth-token-unified"),
+		filepath.Join(gemDir, "jetski-standalone-oauth-token-unified"),
+		filepath.Join(gemDir, "jetski-standalone-oauth-token"),
+	}
+	var tokenData []byte
+	for _, src := range sources {
+		if data, err := os.ReadFile(src); err == nil && len(data) > 0 {
+			tokenData = data
+			break
 		}
-		if existing, err := os.ReadFile(dst); err == nil && len(existing) == len(data) {
-			continue
+	}
+	if len(tokenData) > 0 {
+		targets := []string{
+			filepath.Join(gemDir, "quickcode", "antigravity-oauth-token-unified"),
+			filepath.Join(gemDir, "antigravity-cli", "antigravity-oauth-token-unified"),
+			filepath.Join(gemDir, "jetski-standalone-oauth-token-unified"),
+			filepath.Join(gemDir, "jetski-standalone-oauth-token"),
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err == nil {
-			_ = os.WriteFile(dst, data, 0o600)
+		for _, dst := range targets {
+			if existing, err := os.ReadFile(dst); err == nil && string(existing) == string(tokenData) {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err == nil {
+				_ = os.WriteFile(dst, tokenData, 0o600)
+			}
+		}
+	}
+
+	for _, srcDir := range []string{"quickcode", "antigravity-cli"} {
+		src := filepath.Join(gemDir, srcDir, "antigravity-oauth-token-unified-session")
+		if data, err := os.ReadFile(src); err == nil && len(data) > 0 {
+			for _, dstDir := range []string{"quickcode", "antigravity-cli"} {
+				if dstDir == srcDir {
+					continue
+				}
+				dst := filepath.Join(gemDir, dstDir, "antigravity-oauth-token-unified-session")
+				if err := os.MkdirAll(filepath.Dir(dst), 0o700); err == nil {
+					_ = os.WriteFile(dst, data, 0o600)
+				}
+			}
+			break
 		}
 	}
 }
