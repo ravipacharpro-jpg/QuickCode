@@ -228,7 +228,7 @@ internal fun StudioScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -266,13 +266,13 @@ internal fun StudioScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Developer Tools", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
                 Text(
-                    text = "Manual workspace tools (agents run autonomously via MCP).",
+                    text = "Advanced tools for Git, Channels & Console.",
                     style = MaterialTheme.typography.bodySmall,
                     color = QuickCodeColors.InkMuted,
                 )

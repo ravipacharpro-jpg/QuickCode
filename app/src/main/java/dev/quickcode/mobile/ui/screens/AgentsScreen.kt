@@ -113,7 +113,7 @@ internal fun AgentsScreen(
                     "No API key • ${shortModelName(state.openCode.activeModel)}"
                 item.kind == AgentKind.ANTIGRAVITY && item.installed ->
                     if (state.agyHub.loggedIn) "Signed in • Live Voice ready" else "Installed • Sign in for Voice"
-                item.installed -> item.version.ifBlank { "Ready" }
+                item.installed -> item.version.ifBlank { "Installed" }
                 else -> item.kind.subtitle
             }
             val selected = state.selectedAgent == item.kind
@@ -210,7 +210,7 @@ internal fun AgentsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -261,7 +261,7 @@ private fun AgentDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -325,6 +325,15 @@ private fun AgentDetailSheet(
                         Text("Sync")
                     }
                 }
+                Text(
+                    text = if (state.openCode.ollamaModels.isNotEmpty()) {
+                        "Ollama synced: ${state.openCode.ollamaModels.size} local model(s)"
+                    } else {
+                        "Built-in OpenCode free models active"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QuickCodeColors.InkMuted,
+                )
             }
 
             if (item.installLog.isNotBlank()) {

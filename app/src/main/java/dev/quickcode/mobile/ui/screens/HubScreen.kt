@@ -359,9 +359,9 @@ internal fun HubScreen(
                         )
                         Text(
                             text = if (state.selectedAgent == AgentKind.OPENCODE) {
-                                "Ready on OpenCode (${state.openCode.activeModel.removePrefix("opencode/")}) — zero API key needed."
+                                "OpenCode · ${shortModelName(state.openCode.activeModel)}"
                             } else {
-                                "Delegating via ${state.selectedAgent.title} & MCP tools."
+                                state.selectedAgent.title
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = QuickCodeColors.InkMuted,
@@ -496,7 +496,7 @@ internal fun HubScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
