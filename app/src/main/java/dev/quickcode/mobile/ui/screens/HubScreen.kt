@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AudioOutputRoute
@@ -170,7 +171,7 @@ internal fun HubScreen(
                                         !runtimeReady -> state.runtime.message
                                         !agyInstalled && agyCat?.installing == true -> "Provisioning agy CLI (${agyCat.installStage})…"
                                         !agyInstalled -> "Syncing agy CLI status…"
-                                        !hub.loggedIn -> "● agy CLI ready • Hand-over Google Sign-In for Voice"
+                                        !hub.loggedIn -> "● agy ready • Sign In for Voice"
                                         inCall -> state.voiceStatusText
                                         hub.voiceReady -> "Voice.proto ready • 600ms pre-roll + AEC"
                                         else -> "OAuth active • Tap Call for /voice/ws"
@@ -178,6 +179,7 @@ internal fun HubScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (inCall || hub.voiceReady) QuickCodeColors.Accent else QuickCodeColors.Cyan,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
 
@@ -577,7 +579,35 @@ internal fun HubScreen(
                     }
                 }
 
-                if (runtimeReady && selectedCat?.installed == false && !selectedCat.installing) {
+                if (runtimeReady && state.selectedAgent == AgentKind.OPENCODE && selectedCat?.installed == true) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = QuickCodeSpace.ScreenH)
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "No-Key Free:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = QuickCodeColors.Cyan,
+                        )
+                        state.openCode.models.take(5).forEach { m ->
+                            val picked = state.openCode.activeModel == m
+                            FilterChip(
+                                selected = picked,
+                                onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(m)) },
+                                label = { Text(m.removePrefix("opencode/"), style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = QuickCodeColors.AccentDim,
+                                    selectedLabelColor = QuickCodeColors.Accent,
+                                ),
+                            )
+                        }
+                    }
+                } else if (runtimeReady && selectedCat?.installed == false && !selectedCat.installing) {
                     Surface(
                         color = QuickCodeColors.SurfaceElevated,
                         modifier = Modifier
@@ -688,7 +718,7 @@ private fun ChatBubbleItem(
                 color = if (isUser) QuickCodeColors.Accent.copy(alpha = 0.4f) else QuickCodeColors.SurfaceBorder,
             ),
             shape = bubbleShape,
-            modifier = if (isUser) Modifier.widthIn(min = 120.dp, max = 300.dp) else Modifier.fillMaxWidth(0.95f),
+            modifier = if (isUser) Modifier.widthIn(min = 96.dp, max = 290.dp) else Modifier.fillMaxWidth(0.95f),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -702,7 +732,7 @@ private fun ChatBubbleItem(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.weight(1f),
+                        modifier = if (isUser) Modifier else Modifier.weight(1f),
                     ) {
                         Text(
                             text = message.senderLabel,
@@ -850,7 +880,7 @@ private fun WorkedCardRow(
         color = QuickCodeColors.Obsidian,
         border = QuickCodeCardDefaults.Border,
         shape = QuickCodeCardDefaults.CompactShape,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
+        modifier = Modifier.fillMaxWidth(0.95f).clickable(onClick = onToggle),
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),

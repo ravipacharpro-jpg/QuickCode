@@ -2,6 +2,7 @@ package dev.quickcode.mobile.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,11 +13,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
@@ -179,6 +185,86 @@ internal fun AgentsScreen(
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             color = QuickCodeColors.Cyan,
                         )
+                    }
+
+                    if (item.kind == AgentKind.OPENCODE && item.installed) {
+                        var ollamaInput by remember(state.openCode.ollamaUrl) { mutableStateOf(state.openCode.ollamaUrl) }
+                        Surface(
+                            color = QuickCodeColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, QuickCodeColors.Accent.copy(alpha = 0.4f)),
+                            shape = QuickCodeCardDefaults.CompactShape,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "No API Key Needed • Ready",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = QuickCodeColors.Accent,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = if (state.openCode.mcpConfigured) "MCP Wired" else "MCP Syncing",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = QuickCodeColors.Cyan,
+                                    )
+                                }
+                                Text(
+                                    text = "Model: ${state.openCode.activeModel}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = QuickCodeColors.InkPrimary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    state.openCode.models.take(8).forEach { modelId ->
+                                        val selected = state.openCode.activeModel == modelId
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(model = modelId, ollamaUrl = ollamaInput)) },
+                                            label = {
+                                                Text(
+                                                    text = modelId.removePrefix("opencode/"),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1,
+                                                )
+                                            },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = QuickCodeColors.AccentDim,
+                                                selectedLabelColor = QuickCodeColors.Accent,
+                                            ),
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = ollamaInput,
+                                        onValueChange = { ollamaInput = it },
+                                        label = { Text("Local Ollama URL (optional)") },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true,
+                                    )
+                                    OutlinedButton(
+                                        modifier = Modifier.height(42.dp),
+                                        onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(model = state.openCode.activeModel, ollamaUrl = ollamaInput)) },
+                                    ) {
+                                        Text("Sync", maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     if (item.installing) {

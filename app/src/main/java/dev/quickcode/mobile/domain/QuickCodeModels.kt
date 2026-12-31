@@ -85,6 +85,20 @@ data class AgentCatalogItem(
     val installLog: String = "",
 )
 
+data class OpenCodeUiState(
+    val noKeyReady: Boolean = false,
+    val activeModel: String = "opencode/big-pickle",
+    val mcpConfigured: Boolean = false,
+    val ollamaUrl: String = "http://127.0.0.1:11434",
+    val ollamaModels: List<String> = emptyList(),
+    val models: List<String> = listOf(
+        "opencode/big-pickle",
+        "opencode/deepseek-v4.1-flash-free",
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/nemotron-3.5-lightning-free",
+    ),
+)
+
 enum class ChatRole { USER, ASSISTANT }
 
 data class ChatMessageUi(
@@ -130,6 +144,7 @@ data class InternalPhoneUiState(
     val network: String = "",
     val resolution: String = "",
     val lastLaunchResult: String = "",
+    val quickApps: List<String> = emptyList(),
 )
 
 data class ChannelDeliveryUi(
@@ -152,9 +167,10 @@ data class ChannelBridgeUiState(
 internal data class QuickCodeSnapshot(
     val tab: QuickCodeTab = QuickCodeTab.VOICE,
     val studioSection: StudioSection = StudioSection.PTY,
-    val selectedAgent: AgentKind = AgentKind.ANTIGRAVITY,
+    val selectedAgent: AgentKind = AgentKind.OPENCODE,
     val runtime: RuntimeStatusUi = RuntimeStatusUi(),
     val agyHub: AgyHubUiState = AgyHubUiState(),
+    val openCode: OpenCodeUiState = OpenCodeUiState(),
     val voicePhase: VoicePhase = VoicePhase.IDLE,
     val voiceStatusText: String = "Ready",
     val audioRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
@@ -190,6 +206,7 @@ sealed interface QuickCodeIntent {
     data object RetryBootstrap : QuickCodeIntent
     data object StartAgyInstall : QuickCodeIntent
     data class InstallAgent(val agent: AgentKind) : QuickCodeIntent
+    data class ConfigureOpenCode(val model: String, val ollamaUrl: String = "") : QuickCodeIntent
     data object StartGoogleLogin : QuickCodeIntent
     data object ReopenGoogleLoginUrl : QuickCodeIntent
     data class SubmitGoogleAuthInput(val input: String) : QuickCodeIntent
@@ -212,6 +229,8 @@ sealed interface QuickCodeIntent {
     // Phase 2 Phone Automation + VirtualDisplay + Browser CDP
     data class LaunchAppByQuery(val query: String) : QuickCodeIntent
     data object OpenAccessibilitySettings : QuickCodeIntent
+    data object OpenAppInfoSettings : QuickCodeIntent
+    data object ClearAccessibilityHandoff : QuickCodeIntent
     data class SetOverlayOrbEnabled(val enabled: Boolean) : QuickCodeIntent
     data object RefreshPhoneScreenTree : QuickCodeIntent
     data class RunAccessibilityAction(

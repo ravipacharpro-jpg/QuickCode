@@ -124,6 +124,10 @@ class QuickCodeAccessibilityService : AccessibilityService() {
         }
     }
 
+    fun clearHandoff() {
+        _state.value = _state.value.copy(handoffRequired = null)
+    }
+
     internal fun showInlineSheet(prefillStatus: String? = null) {
         mainHandler.post { overlayHost?.showSheet(prefillStatus) }
     }
@@ -178,6 +182,24 @@ class QuickCodeAccessibilityService : AccessibilityService() {
             val proved = awaitWindowMutation(tickBefore, fg)
             refreshTreeInternal()
             val msg = "GLOBAL_HOME dispatched=$ok proved=$proved"
+            _state.value = _state.value.copy(lastProof = msg)
+            return if (ok) Result.success(msg) else Result.failure(IllegalStateException(msg))
+        }
+        if (action.equals("recents", true)) {
+            val tickBefore = snapshotTick.get()
+            val ok = performGlobalAction(GLOBAL_ACTION_RECENTS)
+            val proved = awaitWindowMutation(tickBefore, fg)
+            refreshTreeInternal()
+            val msg = "GLOBAL_RECENTS dispatched=$ok proved=$proved"
+            _state.value = _state.value.copy(lastProof = msg)
+            return if (ok) Result.success(msg) else Result.failure(IllegalStateException(msg))
+        }
+        if (action.equals("notifications", true)) {
+            val tickBefore = snapshotTick.get()
+            val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            val proved = awaitWindowMutation(tickBefore, fg)
+            refreshTreeInternal()
+            val msg = "GLOBAL_NOTIFICATIONS dispatched=$ok proved=$proved"
             _state.value = _state.value.copy(lastProof = msg)
             return if (ok) Result.success(msg) else Result.failure(IllegalStateException(msg))
         }

@@ -329,7 +329,9 @@ func NewDefaultRegistry(homeDir, agyBin, openCodeBin, claudeBin, codexBin, dshBi
 	}
 	r.bins = bins
 	_ = r.Register(KindAntigravity, &CLIRunner{Binary: bins[KindAntigravity], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"-p", p, "--output-format", "text"} }})
-	_ = r.Register(KindOpenCode, &CLIRunner{Binary: bins[KindOpenCode], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"run", p} }})
+	_ = r.Register(KindOpenCode, &CLIRunner{Binary: bins[KindOpenCode], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string {
+		return []string{"run", "--standalone", "--auto", "--model", r.SelectedOpenCodeModel(), p}
+	}})
 	_ = r.Register(KindClaude, &CLIRunner{Binary: bins[KindClaude], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"-p", p, "--output-format", "text"} }})
 	_ = r.Register(KindCodex, &CLIRunner{Binary: bins[KindCodex], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"exec", p} }})
 	_ = r.Register(KindDSH, &CLIRunner{Binary: bins[KindDSH], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"run", p} }})

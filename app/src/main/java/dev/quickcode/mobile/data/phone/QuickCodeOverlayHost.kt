@@ -104,8 +104,8 @@ internal class QuickCodeOverlayHost(private val context: Context) {
             setPadding(dp(14), dp(14), dp(14), dp(14))
             background = GradientDrawable().apply {
                 cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#EE121923"))
-                setStroke(dp(1), Color.parseColor("#38BDF8"))
+                setColor(Color.parseColor("#F00C121E"))
+                setStroke(dp(1), Color.parseColor("#7AA2F7"))
             }
         }
 
@@ -116,11 +116,12 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         val title = TextView(context).apply {
             text = "QuickCode Overlay"
             textSize = 15f
-            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextColor(Color.parseColor("#F8FAFC"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val closeBtn = Button(context).apply {
             text = "Hide"
+            setTextColor(Color.parseColor("#94A3B8"))
             setOnClickListener { hideSheet() }
         }
         headerRow.addView(title)
@@ -129,15 +130,32 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         val stView = TextView(context).apply {
             text = prefillStatus ?: QuickCodeAccessibilityService.state.value.lastProof
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.parseColor("#38BDF8"))
             setPadding(0, dp(6), 0, dp(8))
         }
         statusLabel = stView
 
+        val quickRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        listOf("Back" to "back", "Home" to "home", "Recents" to "recents").forEach { (label, cmd) ->
+            val btn = Button(context).apply {
+                text = label
+                textSize = 11f
+                setTextColor(Color.parseColor("#F8FAFC"))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    QuickCodeAccessibilityService.onOverlayCommand?.invoke(cmd)
+                    stView.text = "Sent: $cmd"
+                }
+            }
+            quickRow.addView(btn)
+        }
+
         val input = EditText(context).apply {
-            hint = "Command over any app (e.g. tap #3 / open Chrome / voice)..."
+            hint = "Command (open Chrome / tap #3 / ask agent)..."
             setHintTextColor(Color.parseColor("#94A3B8"))
-            setTextColor(Color.parseColor("#F1F5F9"))
+            setTextColor(Color.parseColor("#F8FAFC"))
         }
 
         val actionRow = LinearLayout(context).apply {
@@ -145,6 +163,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         }
         val runBtn = Button(context).apply {
             text = "Run"
+            setTextColor(Color.parseColor("#7AA2F7"))
             setOnClickListener {
                 val cmd = input.text?.toString()?.trim().orEmpty()
                 if (cmd.isNotEmpty()) {
@@ -156,6 +175,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         }
         val voiceBtn = Button(context).apply {
             text = "Voice / Barge-In"
+            setTextColor(Color.parseColor("#38BDF8"))
             setOnClickListener {
                 QuickCodeAccessibilityService.onOverlayCommand?.invoke("__toggle_voice__")
                 stView.text = "Toggled Voice Hub"
@@ -166,6 +186,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
 
         container.addView(headerRow)
         container.addView(stView)
+        container.addView(quickRow)
         container.addView(input)
         container.addView(actionRow)
 

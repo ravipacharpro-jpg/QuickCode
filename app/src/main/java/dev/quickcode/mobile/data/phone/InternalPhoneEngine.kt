@@ -61,6 +61,14 @@ internal class InternalPhoneEngine(context: Context) {
         appContext.startActivity(intent)
     }
 
+    fun openAppInfoSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            android.net.Uri.fromParts("package", appContext.packageName, null),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        appContext.startActivity(intent)
+    }
+
     fun telemetryJson(): JSONObject {
         val bm = appContext.getSystemService(BatteryManager::class.java)
         val cm = appContext.getSystemService(ConnectivityManager::class.java)

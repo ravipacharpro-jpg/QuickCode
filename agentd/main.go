@@ -74,7 +74,7 @@ func main() {
 	hub := agyhub.NewSupervisor(home, ws, listenPort, token)
 	_ = hub.WriteMCPConfigs()
 	inst := installers.NewManager(home, func(kind agents.Kind) {
-		if kind == agents.KindAntigravity {
+		if kind == agents.KindAntigravity || kind == agents.KindOpenCode {
 			_ = hub.WriteMCPConfigs()
 		}
 	})
@@ -209,6 +209,32 @@ func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, inst *i
 			return
 		}
 		writeJSON(w, http.StatusAccepted, snap)
+	})
+
+	// OpenCode no-API-key configuration (built-in free models + optional local Ollama + quickcode-mcp)
+	mux.HandleFunc("/api/opencode/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, reg.GetOpenCodeStatus())
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Model     string `json:"model"`
+			OllamaURL string `json:"ollama_url"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		st, err := reg.ConfigureOpenCode(body.Model, body.OllamaURL)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error(), "status": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
 	})
 
 	// Google OAuth + agy --hub lifecycle routes for Live Voice

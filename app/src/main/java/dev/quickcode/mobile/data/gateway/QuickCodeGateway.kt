@@ -88,6 +88,8 @@ internal class QuickCodeGateway(
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val autoProvisionedAgy = AtomicBoolean(false)
+    private val autoProvisionedOpenCode = AtomicBoolean(false)
+    private val userPickedAgent = AtomicBoolean(false)
     private val cardSeq = AtomicLong(0L)
     private val msgSeq = AtomicLong(0L)
     private fun nowHhMm(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
@@ -119,10 +121,14 @@ internal class QuickCodeGateway(
         when (intent) {
             is QuickCodeIntent.SelectTab -> _snapshot.update { it.copy(tab = intent.tab) }
             is QuickCodeIntent.SelectStudioSection -> _snapshot.update { it.copy(studioSection = intent.section) }
-            is QuickCodeIntent.SelectAgent -> _snapshot.update { it.copy(selectedAgent = intent.agent) }
+            is QuickCodeIntent.SelectAgent -> {
+                userPickedAgent.set(true)
+                _snapshot.update { it.copy(selectedAgent = intent.agent) }
+            }
             is QuickCodeIntent.RetryBootstrap -> startBootstrapFlow()
             is QuickCodeIntent.StartAgyInstall -> scope.launch { requestInstall(AgentKind.ANTIGRAVITY) }
             is QuickCodeIntent.InstallAgent -> scope.launch { requestInstall(intent.agent) }
+            is QuickCodeIntent.ConfigureOpenCode -> scope.launch { configureOpenCode(intent.model, intent.ollamaUrl) }
             is QuickCodeIntent.StartGoogleLogin -> scope.launch { startGoogleOAuth() }
             is QuickCodeIntent.ReopenGoogleLoginUrl -> {
                 val url = _snapshot.value.agyHub.loginUrl
@@ -202,6 +208,8 @@ internal class QuickCodeGateway(
                 refreshInternalTelemetry()
             }
             is QuickCodeIntent.OpenAccessibilitySettings -> internalPhone.openAccessibilitySettings()
+            is QuickCodeIntent.OpenAppInfoSettings -> internalPhone.openAppInfoSettings()
+            is QuickCodeIntent.ClearAccessibilityHandoff -> QuickCodeAccessibilityService.instance?.clearHandoff()
             is QuickCodeIntent.SetOverlayOrbEnabled -> {
                 if (!QuickCodeAccessibilityService.state.value.connected) {
                     internalPhone.openAccessibilitySettings()
@@ -404,8 +412,14 @@ internal class QuickCodeGateway(
                 when {
                     cmd == "__toggle_voice__" -> toggleVoiceCall()
                     cmd.startsWith("open ", ignoreCase = true) -> dispatch(QuickCodeIntent.LaunchAppByQuery(cmd.drop(5)))
+                    cmd.startsWith("tap #", ignoreCase = true) -> {
+                        val idx = cmd.drop(5).trim().toIntOrNull()
+                        if (idx != null) dispatch(QuickCodeIntent.RunAccessibilityAction("click", index = idx))
+                    }
                     cmd.equals("back", ignoreCase = true) -> dispatch(QuickCodeIntent.RunAccessibilityAction("back"))
                     cmd.equals("home", ignoreCase = true) -> dispatch(QuickCodeIntent.RunAccessibilityAction("home"))
+                    cmd.equals("recents", ignoreCase = true) -> dispatch(QuickCodeIntent.RunAccessibilityAction("recents"))
+                    cmd.equals("scroll", ignoreCase = true) -> dispatch(QuickCodeIntent.RunAccessibilityAction("scroll_down"))
                     else -> sendPrompt(cmd)
                 }
             }
@@ -414,6 +428,9 @@ internal class QuickCodeGateway(
 
     private fun refreshInternalTelemetry() {
         val t = internalPhone.telemetryJson()
+        val apps = runCatching {
+            internalPhone.listLaunchableApps().map { it.label }.distinct().take(12)
+        }.getOrDefault(emptyList())
         _snapshot.update {
             it.copy(
                 internalPhone = it.internalPhone.copy(
@@ -421,6 +438,7 @@ internal class QuickCodeGateway(
                     batteryPct = t.optInt("battery_pct", -1),
                     network = t.optString("network", ""),
                     resolution = "${t.optInt("width_px")}x${t.optInt("height_px")}",
+                    quickApps = apps,
                 ),
             )
         }
@@ -527,6 +545,11 @@ internal class QuickCodeGateway(
             if (!agyInstalled && autoProvisionedAgy.compareAndSet(false, true)) {
                 requestInstall(AgentKind.ANTIGRAVITY)
             }
+            val ocOnDisk = diskBinaryPath(AgentKind.OPENCODE) != null
+            val ocInstalled = ocOnDisk || (_snapshot.value.catalog.firstOrNull { it.kind == AgentKind.OPENCODE }?.installed == true)
+            if (!ocInstalled && autoProvisionedOpenCode.compareAndSet(false, true)) {
+                requestInstall(AgentKind.OPENCODE)
+            }
         }.onFailure { err ->
             _snapshot.update {
                 it.copy(
@@ -557,6 +580,7 @@ internal class QuickCodeGateway(
         val hubRaw = runCatching { getDaemon("/api/agy/hub/status") }.getOrNull()
         val loginRaw = runCatching { getDaemon("/api/agy/auth/login") }.getOrNull()
         val channelsRaw = runCatching { getDaemon("/api/channels/config") }.getOrNull()
+        val openCodeRaw = runCatching { getDaemon("/api/opencode/config") }.getOrNull()
 
         if (agentsRaw != null) {
             runCatching {
@@ -688,7 +712,53 @@ internal class QuickCodeGateway(
                 }
             }
         }
+        if (openCodeRaw != null) {
+            runCatching {
+                val ocJson = JSONObject(openCodeRaw)
+                val modelsArr = ocJson.optJSONArray("models") ?: JSONArray()
+                val ollamaArr = ocJson.optJSONArray("ollama_models") ?: JSONArray()
+                val modelsList = List(modelsArr.length()) { modelsArr.optString(it) }.filter { it.isNotBlank() }
+                val ollamaList = List(ollamaArr.length()) { ollamaArr.optString(it) }.filter { it.isNotBlank() }
+                _snapshot.update { cur ->
+                    val autoSelect = if (!userPickedAgent.get()) {
+                        when {
+                            cur.agyHub.loggedIn -> AgentKind.ANTIGRAVITY
+                            ocJson.optBoolean("no_key_ready", false) -> AgentKind.OPENCODE
+                            else -> cur.selectedAgent
+                        }
+                    } else {
+                        cur.selectedAgent
+                    }
+                    cur.copy(
+                        selectedAgent = autoSelect,
+                        openCode = cur.openCode.copy(
+                            noKeyReady = ocJson.optBoolean("no_key_ready", cur.openCode.noKeyReady),
+                            activeModel = ocJson.optString("active_model", cur.openCode.activeModel).ifBlank { cur.openCode.activeModel },
+                            mcpConfigured = ocJson.optBoolean("mcp_configured", cur.openCode.mcpConfigured),
+                            ollamaUrl = ocJson.optString("ollama_url", cur.openCode.ollamaUrl).ifBlank { cur.openCode.ollamaUrl },
+                            ollamaModels = ollamaList,
+                            models = modelsList.ifEmpty { cur.openCode.models },
+                        ),
+                    )
+                }
+            }
+        }
         syncKeepAliveService()
+    }
+
+    private fun configureOpenCode(model: String, ollamaUrl: String) {
+        val t0 = System.currentTimeMillis()
+        runCatching {
+            val body = JSONObject()
+                .put("model", model.trim())
+                .put("ollama_url", ollamaUrl.trim())
+                .toString()
+            val raw = postDaemon("/api/opencode/config", body)
+            recordWorked("OpenCode Model -> $model", "opencode.config", "Active", System.currentTimeMillis() - t0, raw)
+            refreshDaemonState(probeVersions = false)
+        }.onFailure { err ->
+            recordWorked("OpenCode Config", "opencode.config", "Failed", System.currentTimeMillis() - t0, err.message.orEmpty())
+        }
     }
 
     private fun syncKeepAliveService() {

@@ -66,4 +66,27 @@ func TestDaemonRoutesAndAuth(t *testing.T) {
 	if !strings.Contains(rec.Header().Get("Content-Type"), "text/event-stream") || !strings.Contains(rec.Body.String(), "agent_delegate") {
 		t.Fatalf("unexpected SSE /mcp response: ct=%q body=%s", rec.Header().Get("Content-Type"), rec.Body.String())
 	}
+
+	// OpenCode no-API-key configuration + WriteMCPConfigs
+	if err := hub.WriteMCPConfigs(); err != nil {
+		t.Fatalf("WriteMCPConfigs: %v", err)
+	}
+	ocReq := httptest.NewRequest(http.MethodPost, "/api/opencode/config", bytes.NewBufferString(`{"model":"opencode/deepseek-v4.1-flash-free"}`))
+	ocReq.Header.Set("Authorization", "Bearer tok-123")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, ocReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/opencode/config, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var ocRes struct {
+		ActiveModel   string   `json:"active_model"`
+		McpConfigured bool     `json:"mcp_configured"`
+		Models        []string `json:"models"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ocRes); err != nil {
+		t.Fatalf("decode opencode config: %v", err)
+	}
+	if ocRes.ActiveModel != "opencode/deepseek-v4.1-flash-free" || !ocRes.McpConfigured || len(ocRes.Models) < 5 {
+		t.Fatalf("unexpected opencode config: %+v", ocRes)
+	}
 }

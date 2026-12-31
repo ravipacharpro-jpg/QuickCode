@@ -369,12 +369,14 @@ func (s *Supervisor) Logout() {
 	}
 }
 
-// WriteMCPConfigs registers QuickCode's loopback Universal MCP server across CLI agents.
+// WriteMCPConfigs registers QuickCode's loopback Universal MCP server across CLI agents (agy + opencode).
 func (s *Supervisor) WriteMCPConfigs() error {
 	if s.agentdPort <= 0 || s.agentdTok == "" {
 		return nil
 	}
 	mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", s.agentdPort)
+
+	// 1) Antigravity CLI (~/.gemini/config/mcp_config.json)
 	cfgDir := filepath.Join(s.homeDir, ".gemini", "config")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		return err
@@ -399,7 +401,61 @@ func (s *Supervisor) WriteMCPConfigs() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(cfgPath, encoded, 0o600)
+	if err := os.WriteFile(cfgPath, encoded, 0o600); err != nil {
+		return err
+	}
+
+	// 2) OpenCode (~/.config/opencode/opencode.json) with built-in zero-key free default model
+	ocDir := filepath.Join(s.homeDir, ".config", "opencode")
+	if err := os.MkdirAll(ocDir, 0o700); err == nil {
+		ocPath := filepath.Join(ocDir, "opencode.json")
+		oc := map[string]interface{}{}
+		if data, rErr := os.ReadFile(ocPath); rErr == nil {
+			_ = json.Unmarshal(data, &oc)
+		}
+		if _, ok := oc["$schema"]; !ok {
+			oc["$schema"] = "https://opencode.ai/config.json"
+		}
+		if m, _ := oc["model"].(string); strings.TrimSpace(m) == "" {
+			oc["model"] = agents.DefaultOpenCodeFreeModels[0]
+		}
+		mcpBlock, _ := oc["mcp"].(map[string]interface{})
+		if mcpBlock == nil {
+			mcpBlock = map[string]interface{}{}
+		}
+		ocServers, _ := mcpBlock["servers"].(map[string]interface{})
+		if ocServers == nil {
+			ocServers = map[string]interface{}{}
+		}
+		ocServers["quickcode-mcp"] = map[string]interface{}{
+			"type": "remote",
+			"url":  mcpURL,
+			"headers": map[string]string{
+				"Authorization": "Bearer " + s.agentdTok,
+			},
+		}
+		mcpBlock["servers"] = ocServers
+		oc["mcp"] = mcpBlock
+
+		providers, _ := oc["providers"].(map[string]interface{})
+		if providers == nil {
+			providers = map[string]interface{}{}
+		}
+		if _, hasLM := providers["lmstudio"]; !hasLM {
+			providers["lmstudio"] = map[string]interface{}{
+				"settings": map[string]interface{}{"baseURL": ""},
+			}
+			oc["providers"] = providers
+			if _, hasDis := oc["disabled_providers"]; !hasDis {
+				oc["disabled_providers"] = []string{"lmstudio"}
+			}
+		}
+
+		if ocBytes, mErr := json.MarshalIndent(oc, "", "  "); mErr == nil {
+			_ = os.WriteFile(ocPath, ocBytes, 0o600)
+		}
+	}
+	return nil
 }
 
 func (s *Supervisor) Start(ctx context.Context) error {
