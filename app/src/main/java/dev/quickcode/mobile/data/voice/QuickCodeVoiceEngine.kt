@@ -75,6 +75,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
         .build()
 
     private val running = AtomicBoolean(false)
+    private val muted = AtomicBoolean(false)
     private val wsReadyForLiveMic = AtomicBoolean(false)
     private val playGen = AtomicInteger(0)
     private val activeWs = AtomicReference<WebSocket?>(null)
