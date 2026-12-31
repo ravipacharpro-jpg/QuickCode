@@ -118,16 +118,18 @@ internal class QuickCodeGateway(
     val snapshot: StateFlow<QuickCodeSnapshot> = _snapshot.asStateFlow()
 
     init {
-        restorePersistedState()
         QuickCodeAccessibilityService.updateSelfForeground(true)
-        syncDiskTruth()
-        refreshInternalTelemetry()
-        refreshAdbShizukuState()
-        refreshFiles("")
-        observeFlows()
         bindOverlayCommands()
-        startBootstrapFlow()
-        scope.launch { pollDaemonLoop() }
+        scope.launch {
+            restorePersistedState()
+            syncDiskTruth()
+            refreshAdbShizukuState()
+            refreshFiles("")
+            refreshInternalTelemetry()
+            observeFlows()
+            startBootstrapFlow()
+            pollDaemonLoop()
+        }
     }
 
     private fun restorePersistedState() {
@@ -215,10 +217,12 @@ internal class QuickCodeGateway(
     fun onAppResumed() {
         appForeground.set(true)
         QuickCodeAccessibilityService.updateSelfForeground(true)
-        checkClipboardForAuthRedirect()
-        refreshInternalTelemetry()
-        refreshAdbShizukuState()
-        scope.launch { refreshDaemonState(probeVersions = false) }
+        scope.launch {
+            checkClipboardForAuthRedirect()
+            refreshInternalTelemetry()
+            refreshAdbShizukuState()
+            refreshDaemonState(probeVersions = false)
+        }
     }
 
     fun onAppPaused() {
@@ -407,7 +411,7 @@ internal class QuickCodeGateway(
             }
 
             // Phase 2
-            is QuickCodeIntent.LaunchAppByQuery -> {
+            is QuickCodeIntent.LaunchAppByQuery -> scope.launch {
                 val res = internalPhone.openApp(intent.query)
                 val msg = res.fold(
                     onSuccess = { "Opened ${it.label} (${it.packageName})" },
@@ -441,8 +445,8 @@ internal class QuickCodeGateway(
                 )
             }
             // Phase 3 Files, Git, Attachments & Daily Routines
-            is QuickCodeIntent.ListDirectory -> refreshFiles(intent.relPath)
-            is QuickCodeIntent.OpenWorkspaceFile -> {
+            is QuickCodeIntent.ListDirectory -> scope.launch { refreshFiles(intent.relPath) }
+            is QuickCodeIntent.OpenWorkspaceFile -> scope.launch {
                 studioEngine.readFile(intent.relPath).fold(
                     onSuccess = { text ->
                         _snapshot.update { it.copy(openFilePath = intent.relPath, openFileContent = text, fileStatus = "Opened ${intent.relPath}") }
@@ -452,7 +456,7 @@ internal class QuickCodeGateway(
                     },
                 )
             }
-            is QuickCodeIntent.SaveWorkspaceFile -> {
+            is QuickCodeIntent.SaveWorkspaceFile -> scope.launch {
                 studioEngine.writeFile(intent.relPath, intent.content).fold(
                     onSuccess = {
                         _snapshot.update { it.copy(openFilePath = intent.relPath, openFileContent = intent.content, fileStatus = "Saved ${intent.relPath}") }
@@ -463,12 +467,12 @@ internal class QuickCodeGateway(
                     },
                 )
             }
-            is QuickCodeIntent.DeleteWorkspaceFile -> {
+            is QuickCodeIntent.DeleteWorkspaceFile -> scope.launch {
                 studioEngine.deleteEntry(intent.relPath)
                 _snapshot.update { it.copy(fileStatus = "Deleted ${intent.relPath}") }
                 refreshFiles(_snapshot.value.currentDir)
             }
-            is QuickCodeIntent.CreateWorkspaceFolder -> {
+            is QuickCodeIntent.CreateWorkspaceFolder -> scope.launch {
                 val target = if (_snapshot.value.currentDir.isBlank()) intent.relPath.trim().trim('/') else "${_snapshot.value.currentDir}/${intent.relPath.trim().trim('/')}"
                 studioEngine.createFolder(target).fold(
                     onSuccess = {
@@ -526,7 +530,7 @@ internal class QuickCodeGateway(
             is QuickCodeIntent.PtyCtrlC -> pty.sendCtrlC()
             is QuickCodeIntent.PtyStop -> pty.stop()
             is QuickCodeIntent.ConfigureChannels -> scope.launch { configureChannels(intent) }
-            is QuickCodeIntent.RefreshAdbShizuku -> refreshAdbShizukuState()
+            is QuickCodeIntent.RefreshAdbShizuku -> scope.launch { refreshAdbShizukuState() }
             is QuickCodeIntent.OpenShizukuApp -> internalPhone.openShizukuApp()
             is QuickCodeIntent.OpenWirelessDebugging -> internalPhone.openWirelessDebugging()
             is QuickCodeIntent.RunAdbConnect -> scope.launch { runAdbConnect(intent.address, intent.pairCode) }
@@ -1395,13 +1399,7 @@ internal class QuickCodeGateway(
                 },
                 onAgentTranscript = { text ->
                     val fullTurn = synchronized(agentVoiceTurnBuf) {
-                        val cur = agentVoiceTurnBuf.toString()
-                        val merged = when {
-                            cur.isEmpty() -> text
-                            text.startsWith(cur) -> text
-                            cur.endsWith(text) -> cur
-                            else -> cur.trimEnd() + " " + text.trimStart()
-                        }
+                        val merged = VoiceActionRouter.mergeVoiceTranscript(agentVoiceTurnBuf.toString(), text)
                         agentVoiceTurnBuf.setLength(0)
                         agentVoiceTurnBuf.append(merged)
                         merged
@@ -1483,6 +1481,32 @@ internal class QuickCodeGateway(
                 _snapshot.update { it.copy(tab = tab) }
                 val summary = "Switched QuickCode to ${tab.label} tab"
                 appendSystemActionMessage(summary, ok = true)
+                notifyVoiceActionResult(summary)
+            }
+            is VoiceAction.ExecShell -> {
+                val ws = _snapshot.value.currentDir.trim().trimStart('/').let {
+                    if (it.isEmpty()) "/root/workspace" else "/root/workspace/$it"
+                }
+                val res = runCatching {
+                    val body = JSONObject()
+                        .put("workspace", ws)
+                        .put("command", action.command)
+                        .toString()
+                    val raw = postDaemon("/api/shell/exec", body)
+                    val obj = JSONObject(raw)
+                    val code = obj.optInt("exit_code", 0)
+                    val out = obj.optString("output", raw).trim()
+                    code to out
+                }
+                val ok = res.getOrNull()?.first == 0
+                val summary = res.fold(
+                    onSuccess = { (code, out) ->
+                        val snippet = out.ifBlank { "(no output)" }.take(420)
+                        "Shell (exit $code): $snippet"
+                    },
+                    onFailure = { err -> "Shell failed: ${err.message}" },
+                )
+                appendSystemActionMessage(summary, ok = ok)
                 notifyVoiceActionResult(summary)
             }
             is VoiceAction.PhoneNav -> {

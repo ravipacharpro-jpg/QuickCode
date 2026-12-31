@@ -72,8 +72,10 @@ func main() {
 	reg := agents.NewDefaultRegistry(home, opts.agyBin, opts.openCodeBin, opts.claudeBin, opts.codexBin, opts.dshBin)
 	ch := channels.NewBridgeWithHome(home)
 	hub := agyhub.NewSupervisor(home, ws, listenPort, token)
+	agents.EnsureRuntimePathLinks(home)
 	_ = hub.WriteMCPConfigs()
 	inst := installers.NewManager(home, func(kind agents.Kind) {
+		agents.EnsureRuntimePathLinks(home)
 		if kind == agents.KindAntigravity || kind == agents.KindOpenCode {
 			_ = hub.WriteMCPConfigs()
 		}

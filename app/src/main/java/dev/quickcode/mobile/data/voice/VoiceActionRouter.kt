@@ -13,6 +13,7 @@ internal sealed interface VoiceAction {
     data class TapAt(val x: Float, val y: Float) : VoiceAction
     data class TypeText(val query: String?, val text: String) : VoiceAction
     data class SwitchTab(val tab: String) : VoiceAction
+    data class ExecShell(val command: String) : VoiceAction
     data object ReadScreen : VoiceAction
     data class DelegateCoding(val prompt: String) : VoiceAction
     data class DelegateStructuredTask(
@@ -84,7 +85,7 @@ internal class VoiceActionRouter {
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
         )
         private val actionTagRegex = Regex(
-            """\[ACTION:(open_app|nav|scroll|tap|tap_xy|type|read_screen|switch_tab|delegate)\|([^\]]*)\]""",
+            """\[ACTION:(open_app|nav|scroll|tap|tap_xy|type|read_screen|switch_tab|shell|exec|delegate)\|([^\]]*)\]""",
             RegexOption.IGNORE_CASE,
         )
         private val incompleteTagTailRegex = Regex("""\[(?:ACTION|DELEGATE_TASK|/DELEGATE_TASK)[^\]]*$""", RegexOption.IGNORE_CASE)
@@ -193,6 +194,7 @@ internal class VoiceActionRouter {
                     "type" -> parseTypeArg(arg)
                     "read_screen" -> VoiceAction.ReadScreen
                     "switch_tab" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.SwitchTab(it) }
+                    "shell", "exec" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.ExecShell(it) }
                     "delegate" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.DelegateCoding(it) }
                     else -> null
                 }
@@ -205,11 +207,48 @@ internal class VoiceActionRouter {
 
         /** Removes control tags and incomplete trailing tag prefixes from assistant voice captions. */
         fun stripControlTags(text: String): String =
-            text.replace(delegateTagRegex, "")
-                .replace(actionTagRegex, "")
-                .replace(incompleteTagTailRegex, "")
+            normalizeVoiceText(
+                text.replace(delegateTagRegex, "")
+                    .replace(actionTagRegex, "")
+                    .replace(incompleteTagTailRegex, ""),
+            )
+
+        fun normalizeVoiceText(raw: String): String =
+            raw.trim()
+                .replace(Regex("""([।?!])\s*\."""), "$1")
+                .replace(Regex("""\.{2,}"""), ".")
                 .replace(Regex("""[ \t]{2,}"""), " ")
                 .trim()
+
+        /**
+         * Merges streaming Live Voice caption chunks while preventing repeated interim/final sentences
+         * from duplicating inside the chat transcript.
+         */
+        fun mergeVoiceTranscript(existing: String, incoming: String): String {
+            val cur = normalizeVoiceText(existing)
+            val next = normalizeVoiceText(incoming)
+            if (next.isEmpty()) return cur
+            if (cur.isEmpty()) return next
+            if (next.startsWith(cur)) return next
+            if (cur.contains(next)) return cur
+
+            val existingSentences = splitSentences(cur).map(::canonicalSentence).filter { it.isNotEmpty() }
+            val newParts = splitSentences(next).filter { part ->
+                val key = canonicalSentence(part)
+                key.isNotEmpty() && existingSentences.none { prev -> prev == key || prev.contains(key) }
+            }
+            return if (newParts.isEmpty()) {
+                cur
+            } else {
+                (cur.trimEnd() + " " + newParts.joinToString(" ").trimStart()).trim()
+            }
+        }
+
+        private fun splitSentences(s: String): List<String> =
+            s.split(Regex("""(?<=[।.!?])\s+""")).map { it.trim() }.filter { it.isNotEmpty() }
+
+        private fun canonicalSentence(s: String): String =
+            s.trim().trimEnd('।', '.', '!', '?', ',', ';', ':').lowercase(Locale.ROOT)
 
         /**
          * Resolves which agent should handle a voice-delegated task:

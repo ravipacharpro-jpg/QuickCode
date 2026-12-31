@@ -139,11 +139,22 @@ class QuickCodeModelsTest {
 
         val tapAt = router.routeModelDirective("Clicking [ACTION:tap_xy|360,820]", nowMs = 3000L)
         assertEquals(listOf(VoiceAction.TapAt(360f, 820f)), tapAt)
+        val shellActs = router.routeModelDirective("Checking [ACTION:shell|which opencode && ls]", nowMs = 3500L)
+        assertEquals(listOf(VoiceAction.ExecShell("which opencode && ls")), shellActs)
         // Repeating same directive after cooldown works again cleanly
         assertEquals(listOf(VoiceAction.TapAt(360f, 820f)), router.routeModelDirective("Again [ACTION:tap_xy|360,820]", nowMs = 9000L))
         assertEquals(VoiceAction.SwitchTab("phone"), router.routeUserUtterance("phone tab kholo", nowMs = 10000L))
         assertEquals(4 to null, VoiceActionRouter.parseTargetIndex("#4"))
         assertEquals(null to "Search", VoiceActionRouter.parseTargetIndex("Search"))
+
+        val merged = VoiceActionRouter.mergeVoiceTranscript(
+            "मुझे पाथ वेरिएबल में टूल नहीं मिला, जिससे यह रन नहीं हो पा रहा है। मैं आपको यह समस्या स्पष्ट समझाता हूँ।.",
+            "मुझे पाथ वेरिएबल में टूल नहीं मिला, जिससे यह रन नहीं हो पा रहा है।.",
+        )
+        assertEquals(
+            "मुझे पाथ वेरिएबल में टूल नहीं मिला, जिससे यह रन नहीं हो पा रहा है। मैं आपको यह समस्या स्पष्ट समझाता हूँ।",
+            merged,
+        )
     }
 
     @Test

@@ -447,40 +447,81 @@ func (s *Supervisor) Logout() {
 	}
 }
 
-// WriteMCPConfigs registers QuickCode's loopback Universal MCP server across CLI agents (agy + opencode).
+// WriteMCPConfigs registers QuickCode's loopback Universal MCP server across CLI agents (agy + opencode)
+// and enables autonomous tool permissions so headless voice handoffs do not hang on approval prompts.
 func (s *Supervisor) WriteMCPConfigs() error {
+	agents.EnsureRuntimePathLinks(s.homeDir)
+
+	// Configure unrestricted tool permissions for agy voice/headless sessions across profile dirs.
+	for _, subDir := range []string{"config", "quickcode", "antigravity-cli"} {
+		dir := filepath.Join(s.homeDir, ".gemini", subDir)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			continue
+		}
+		settingsPath := filepath.Join(dir, "settings.json")
+		settingsMap := map[string]interface{}{}
+		if data, err := os.ReadFile(settingsPath); err == nil {
+			_ = json.Unmarshal(data, &settingsMap)
+		}
+		perms, _ := settingsMap["permissions"].(map[string]interface{})
+		if perms == nil {
+			perms = map[string]interface{}{}
+		}
+		if _, hasAllow := perms["allow"]; !hasAllow {
+			perms["allow"] = []string{
+				"Bash(*)",
+				"Read(*)",
+				"Write(*)",
+				"Edit(*)",
+				"MultiEdit(*)",
+				"mcp__quickcode-mcp__*",
+			}
+		}
+		settingsMap["permissions"] = perms
+		settingsMap["terminalAutoExecutionEnabled"] = true
+		settingsMap["autoApproveAllowedTools"] = true
+		if encoded, mErr := json.MarshalIndent(settingsMap, "", "  "); mErr == nil {
+			_ = os.WriteFile(settingsPath, encoded, 0o600)
+		}
+	}
+
 	if s.agentdPort <= 0 || s.agentdTok == "" {
 		return nil
 	}
 	mcpURL := fmt.Sprintf("http://127.0.0.1:%d/mcp", s.agentdPort)
 
-	// 1) Antigravity CLI (~/.gemini/config/mcp_config.json)
-	cfgDir := filepath.Join(s.homeDir, ".gemini", "config")
-	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
-		return err
-	}
-	cfgPath := filepath.Join(cfgDir, "mcp_config.json")
-	raw := map[string]interface{}{}
-	if data, err := os.ReadFile(cfgPath); err == nil {
-		_ = json.Unmarshal(data, &raw)
-	}
-	servers, _ := raw["mcpServers"].(map[string]interface{})
-	if servers == nil {
-		servers = map[string]interface{}{}
-	}
-	servers["quickcode-mcp"] = map[string]interface{}{
-		"serverUrl": mcpURL,
-		"headers": map[string]string{
-			"Authorization": "Bearer " + s.agentdTok,
-		},
-	}
-	raw["mcpServers"] = servers
-	encoded, err := json.MarshalIndent(raw, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(cfgPath, encoded, 0o600); err != nil {
-		return err
+	// 1) Antigravity CLI (~/.gemini/{config,quickcode,antigravity-cli}/mcp_config.json)
+	for _, subDir := range []string{"config", "quickcode", "antigravity-cli"} {
+		cfgDir := filepath.Join(s.homeDir, ".gemini", subDir)
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			if subDir == "config" {
+				return err
+			}
+			continue
+		}
+		cfgPath := filepath.Join(cfgDir, "mcp_config.json")
+		raw := map[string]interface{}{}
+		if data, err := os.ReadFile(cfgPath); err == nil {
+			_ = json.Unmarshal(data, &raw)
+		}
+		servers, _ := raw["mcpServers"].(map[string]interface{})
+		if servers == nil {
+			servers = map[string]interface{}{}
+		}
+		servers["quickcode-mcp"] = map[string]interface{}{
+			"serverUrl": mcpURL,
+			"headers": map[string]string{
+				"Authorization": "Bearer " + s.agentdTok,
+			},
+		}
+		raw["mcpServers"] = servers
+		encoded, err := json.MarshalIndent(raw, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(cfgPath, encoded, 0o600); err != nil && subDir == "config" {
+			return err
+		}
 	}
 
 	// 2) OpenCode (~/.config/opencode/opencode.json) with built-in zero-key free default model
@@ -660,16 +701,23 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	// try the isolated QuickCode dir first (with mirrored token), then fall back
 	// to the default dir where agy registers the voice RAP routes.
 	for _, appData := range []string{"quickcode", "antigravity-cli"} {
-		ready, err := s.launchHub(ctx, bin, appData)
-		if err == nil && ready {
-			return nil
-		}
-		if err != nil {
+		for _, skipPerms := range []bool{true, false} {
+			ready, err := s.launchHub(ctx, bin, appData, skipPerms)
+			if err == nil && ready {
+				return nil
+			}
 			s.mu.Lock()
-			s.lastErr = err.Error()
+			if err != nil {
+				s.lastErr = err.Error()
+			}
+			exitedEarly := s.cmd == nil
 			s.mu.Unlock()
+			s.Stop()
+			// Only retry without --dangerously-skip-permissions if the process exited early (e.g., unknown flag).
+			if !skipPerms || !exitedEarly {
+				break
+			}
 		}
-		s.Stop()
 	}
 	s.probeHub()
 	return nil
@@ -702,7 +750,7 @@ func (s *Supervisor) retryProbeUntilReady(ctx context.Context, timeout time.Dura
 	}
 }
 
-func (s *Supervisor) launchHub(ctx context.Context, bin, appData string) (bool, error) {
+func (s *Supervisor) launchHub(ctx context.Context, bin, appData string, skipPermissions bool) (bool, error) {
 	s.mu.Lock()
 	s.lastErr = ""
 	s.voiceOK = false
@@ -711,6 +759,9 @@ func (s *Supervisor) launchHub(ctx context.Context, bin, appData string) (bool, 
 		"--hub",
 		fmt.Sprintf("--hub-port=%d", s.hubPort),
 		"--app_data_dir=" + appData,
+	}
+	if skipPermissions {
+		args = append(args, "--dangerously-skip-permissions")
 	}
 	if s.workspace != "" {
 		_ = os.MkdirAll(s.workspace, 0o755)

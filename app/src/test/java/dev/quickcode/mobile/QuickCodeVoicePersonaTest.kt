@@ -47,6 +47,7 @@ class QuickCodeVoicePersonaTest {
         assertTrue(instructions.contains("Live screen elements: #0 Search [edit @300,150]"))
         assertTrue(instructions.contains("Installed launcher apps on this phone: Telegram, Chrome, Settings"))
         assertTrue(instructions.contains("IMPORTANT EXECUTION RULE"))
+        assertTrue(instructions.contains("[ACTION:shell|"))
 
         assertFalse(instructions.contains("Docs", ignoreCase = true))
         assertFalse(instructions.contains("Sheets", ignoreCase = true))

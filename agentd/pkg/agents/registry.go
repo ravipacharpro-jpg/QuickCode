@@ -237,6 +237,58 @@ func BuildRuntimeEnv(homeDir string) []string {
 	return env
 }
 
+// EnsureRuntimePathLinks guarantees all QuickCode CLI agents and Node tools
+// remain discoverable on PATH inside login shells, non-login shells, and subagents.
+func EnsureRuntimePathLinks(homeDir string) {
+	home := ResolveHomeDir(homeDir)
+	line := "export PATH=\"/root/.local/bin:/root/.opencode/bin:/root/.quickcode/bin:/opt/quickcode/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\""
+
+	if fi, err := os.Stat("/etc/profile.d"); err == nil && fi.IsDir() {
+		_ = os.WriteFile("/etc/profile.d/quickcode.sh", []byte(line+"\n"), 0o644)
+	}
+	for _, rcName := range []string{".profile", ".bashrc"} {
+		rcPath := filepath.Join(home, rcName)
+		existing, _ := os.ReadFile(rcPath)
+		if !strings.Contains(string(existing), "/.local/bin") {
+			updated := string(existing)
+			if len(updated) > 0 && !strings.HasSuffix(updated, "\n") {
+				updated += "\n"
+			}
+			updated += line + "\n"
+			_ = os.WriteFile(rcPath, []byte(updated), 0o644)
+		}
+	}
+
+	if fi, err := os.Stat("/usr/local/bin"); err != nil || !fi.IsDir() {
+		return
+	}
+	toolDirs := []string{
+		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".opencode", "bin"),
+		filepath.Join(home, ".quickcode", "bin"),
+		"/opt/quickcode/node/bin",
+	}
+	for _, tool := range []string{"agy", "opencode", "claude", "codex", "dsh", "node", "npm", "pnpm"} {
+		var resolved string
+		for _, dir := range toolDirs {
+			cand := filepath.Join(dir, tool)
+			if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+				resolved = cand
+				break
+			}
+		}
+		if resolved == "" {
+			continue
+		}
+		dst := filepath.Join("/usr/local/bin", tool)
+		if cur, rErr := os.Readlink(dst); rErr == nil && cur == resolved {
+			continue
+		}
+		_ = os.Remove(dst)
+		_ = os.Symlink(resolved, dst)
+	}
+}
+
 func ResolveBinary(homeDir, nameOrPath string) string {
 	val := strings.TrimSpace(nameOrPath)
 	if val == "" {
@@ -337,6 +389,9 @@ func NewDefaultRegistry(homeDir, agyBin, openCodeBin, claudeBin, codexBin, dshBi
 	_ = r.Register(KindAntigravity, &CLIRunner{Binary: bins[KindAntigravity], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string {
 		st := r.GetAgyStatus()
 		args := []string{"-p", p, "--output-format", "text", "--mode", st.Mode}
+		if st.Mode != "plan" {
+			args = append(args, "--dangerously-skip-permissions")
+		}
 		if st.Model != "" {
 			args = append(args, "--model", st.Model)
 		}
