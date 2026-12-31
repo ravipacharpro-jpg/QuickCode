@@ -70,6 +70,8 @@ data class AgyHubUiState(
     val loginState: String = "idle",
     val loginUrl: String = "",
     val loginError: String = "",
+    val loginBusy: Boolean = false,
+    val clipboardRedirectHint: String = "",
     val lastError: String = "",
 )
 
@@ -172,7 +174,9 @@ sealed interface QuickCodeIntent {
     data object StartAgyInstall : QuickCodeIntent
     data class InstallAgent(val agent: AgentKind) : QuickCodeIntent
     data object StartGoogleLogin : QuickCodeIntent
+    data object ReopenGoogleLoginUrl : QuickCodeIntent
     data class SubmitGoogleAuthInput(val input: String) : QuickCodeIntent
+    data object PasteClipboardLogin : QuickCodeIntent
     data object LogoutGoogle : QuickCodeIntent
     data object StartAgyHub : QuickCodeIntent
     data object StopAgyHub : QuickCodeIntent

@@ -1,39 +1,118 @@
 package dev.quickcode.mobile.ui.theme
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 object QuickCodeColors {
-    val Obsidian = Color(0xFF090D12)
-    val SurfaceCard = Color(0xFF121923)
-    val SurfaceElevated = Color(0xFF1A2433)
-    val Emerald = Color(0xFF00E5A3)
-    val Cyan = Color(0xFF38BDF8)
+    val Void = Color(0xFF05070B)
+    val Obsidian = Color(0xFF070A10)
+    val SurfaceCard = Color(0xFF0C121B)
+    val SurfaceElevated = Color(0xFF131C2A)
+    val SurfaceBorder = Color(0xFF1E293B)
+    val SurfaceBorderGlow = Color(0xFF2B3E58)
+    val Emerald = Color(0xFF00F0A8)
+    val EmeraldDim = Color(0xFF0A3329)
+    val Cyan = Color(0xFF22D3EE)
+    val CyanDim = Color(0xFF0E2A38)
     val Amber = Color(0xFFFBBF24)
     val Coral = Color(0xFFFB7185)
-    val InkPrimary = Color(0xFFF1F5F9)
+    val InkPrimary = Color(0xFFF8FAFC)
     val InkMuted = Color(0xFF94A3B8)
+}
+
+object QuickCodeCardDefaults {
+    val Border = BorderStroke(1.dp, QuickCodeColors.SurfaceBorder)
+    val GlowBorder = BorderStroke(1.dp, QuickCodeColors.SurfaceBorderGlow)
+    val Shape = RoundedCornerShape(18.dp)
+    val CompactShape = RoundedCornerShape(12.dp)
 }
 
 private val QuickCodeDarkScheme = darkColorScheme(
     primary = QuickCodeColors.Emerald,
-    onPrimary = Color(0xFF042218),
+    onPrimary = Color(0xFF021F16),
+    primaryContainer = QuickCodeColors.EmeraldDim,
+    onPrimaryContainer = QuickCodeColors.Emerald,
     secondary = QuickCodeColors.Cyan,
-    onSecondary = Color(0xFF041C2B),
-    background = QuickCodeColors.Obsidian,
+    onSecondary = Color(0xFF041D26),
+    secondaryContainer = Color(0xFF112636),
+    onSecondaryContainer = QuickCodeColors.Emerald,
+    tertiary = QuickCodeColors.Amber,
+    background = QuickCodeColors.Void,
     onBackground = QuickCodeColors.InkPrimary,
     surface = QuickCodeColors.SurfaceCard,
     onSurface = QuickCodeColors.InkPrimary,
     surfaceVariant = QuickCodeColors.SurfaceElevated,
     onSurfaceVariant = QuickCodeColors.InkMuted,
+    surfaceContainer = QuickCodeColors.SurfaceCard,
+    surfaceContainerLow = QuickCodeColors.Obsidian,
+    surfaceContainerHigh = QuickCodeColors.SurfaceElevated,
+    outline = QuickCodeColors.SurfaceBorder,
+    outlineVariant = QuickCodeColors.SurfaceBorderGlow,
+    error = QuickCodeColors.Coral,
+)
+
+private val QuickCodeTypography = Typography(
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 22.sp,
+        letterSpacing = (-0.4).sp,
+        color = QuickCodeColors.InkPrimary,
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 17.sp,
+        letterSpacing = (-0.2).sp,
+        color = QuickCodeColors.InkPrimary,
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        color = QuickCodeColors.InkPrimary,
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        color = QuickCodeColors.InkPrimary,
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        color = QuickCodeColors.InkMuted,
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        letterSpacing = 0.2.sp,
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        letterSpacing = 0.3.sp,
+    ),
 )
 
 @Composable
 fun QuickCodeTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = QuickCodeDarkScheme,
+        typography = QuickCodeTypography,
         content = content,
     )
 }

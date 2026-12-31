@@ -53,14 +53,16 @@ type LoginSnapshot struct {
 }
 
 type loginSession struct {
-	id        string
-	state     string
-	actionURL string
-	manualURL string
-	errMsg    string
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	mu        sync.Mutex
+	id          string
+	state       string
+	actionURL   string
+	manualURL   string
+	errMsg      string
+	cmd         *exec.Cmd
+	stdin       io.WriteCloser
+	stdinClosed bool
+	done        chan struct{}
+	mu          sync.Mutex
 }
 
 type Supervisor struct {
@@ -71,15 +73,19 @@ type Supervisor struct {
 	hubPort    int
 	client     *http.Client
 
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	cancel    context.CancelFunc
-	csrfToken string
-	voiceOK   bool
-	voiceMsg  string
-	lastErr   string
-	logs      []string
-	login     *loginSession
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	cancel     context.CancelFunc
+	csrfToken  string
+	voiceOK    bool
+	voiceMsg   string
+	lastErr    string
+	logs       []string
+	login      *loginSession
+	authStamp  time.Time
+	authLogged bool
+	authMethod string
+	authEmail  string
 }
 
 func NewSupervisor(homeDir, workspace string, agentdPort int, agentdTok string) *Supervisor {
@@ -122,29 +128,46 @@ func (s *Supervisor) CheckAuth(ctx context.Context) (loggedIn bool, method strin
 				email = strings.TrimSpace(tok.Email)
 			}
 		}
-		loggedIn = true
-		method = "google"
-		break
+		s.mu.Lock()
+		s.authLogged = true
+		s.authMethod = "google"
+		s.authEmail = email
+		s.authStamp = time.Now()
+		s.mu.Unlock()
+		return true, "google", email
 	}
-	if !loggedIn {
-		if bin := s.resolveAgy(); bin != "" {
-			cCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-			cmd := exec.CommandContext(cCtx, bin, "login", "--status")
-			cmd.Env = agents.BuildRuntimeEnv(s.homeDir)
-			out, err := cmd.Output()
-			cancel()
-			if err == nil {
-				loggedIn = true
-				method = "google"
-				if m := statusEmailRe.FindStringSubmatch(string(out)); len(m) > 1 {
-					email = strings.TrimSpace(m[1])
-				}
+
+	s.mu.Lock()
+	if !s.authStamp.IsZero() && time.Since(s.authStamp) < 45*time.Second {
+		li, m, e := s.authLogged, s.authMethod, s.authEmail
+		s.mu.Unlock()
+		return li, m, e
+	}
+	s.mu.Unlock()
+
+	if bin := s.resolveAgy(); bin != "" {
+		cCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		cmd := exec.CommandContext(cCtx, bin, "login", "--status")
+		cmd.Env = agents.BuildRuntimeEnv(s.homeDir)
+		out, err := cmd.Output()
+		cancel()
+		if err == nil {
+			loggedIn = true
+			method = "google"
+			if m := statusEmailRe.FindStringSubmatch(string(out)); len(m) > 1 {
+				email = strings.TrimSpace(m[1])
 			}
 		}
 	}
 	if method == "" {
 		method = "none"
 	}
+	s.mu.Lock()
+	s.authLogged = loggedIn
+	s.authMethod = method
+	s.authEmail = email
+	s.authStamp = time.Now()
+	s.mu.Unlock()
 	return loggedIn, method, email
 }
 
@@ -179,6 +202,7 @@ func (s *Supervisor) StartLogin() (LoginSnapshot, error) {
 		manualURL: "http://127.0.0.1",
 		cmd:       cmd,
 		stdin:     stdin,
+		done:      make(chan struct{}),
 	}
 
 	s.mu.Lock()
@@ -186,6 +210,7 @@ func (s *Supervisor) StartLogin() (LoginSnapshot, error) {
 	s.mu.Unlock()
 
 	go func() {
+		defer close(ls.done)
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 32<<10), 256<<10)
 		var lines []string
@@ -213,11 +238,14 @@ func (s *Supervisor) StartLogin() (LoginSnapshot, error) {
 			}
 		} else {
 			ls.state = "succeeded"
+			s.mu.Lock()
+			s.authStamp = time.Time{}
+			s.mu.Unlock()
 		}
 	}()
 
-	// Wait briefly for the Google login URL to print cleanly
-	deadline := time.Now().Add(3 * time.Second)
+	// Wait up to 15s for slow PRoot cold start to print Google OAuth URL
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		ls.mu.Lock()
 		hasURL := ls.actionURL != "" || ls.state != "pending"
@@ -232,7 +260,7 @@ func (s *Supervisor) StartLogin() (LoginSnapshot, error) {
 		if hasURL {
 			return snap, nil
 		}
-		time.Sleep(80 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 	}
 	return s.LoginStatus(), nil
 }
@@ -242,16 +270,49 @@ func (s *Supervisor) SubmitLoginCode(codeOrURL string) error {
 	ls := s.login
 	s.mu.Unlock()
 	if ls == nil {
-		return errors.New("no active login session")
-	}
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	if ls.stdin == nil || ls.state != "pending" {
-		return errors.New("login session is not waiting for input")
+		return errors.New("no active login session — tap Sign in with Google first")
 	}
 	clean := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(codeOrURL, "\r", ""), "\n", ""))
-	_, err := io.WriteString(ls.stdin, clean+"\n")
-	return err
+	if len(clean) >= 2 && ((clean[0] == '"' && clean[len(clean)-1] == '"') || (clean[0] == '\'' && clean[len(clean)-1] == '\'')) {
+		clean = strings.TrimSpace(clean[1 : len(clean)-1])
+	}
+	if clean == "" {
+		return errors.New("authorization code or redirect URL cannot be empty")
+	}
+
+	ls.mu.Lock()
+	if ls.stdin == nil || ls.stdinClosed || ls.state != "pending" {
+		ls.mu.Unlock()
+		return errors.New("login session is no longer waiting for input")
+	}
+	_, writeErr := io.WriteString(ls.stdin, clean+"\n")
+	ls.stdinClosed = true
+	_ = ls.stdin.Close()
+	ls.mu.Unlock()
+	if writeErr != nil {
+		return writeErr
+	}
+
+	select {
+	case <-ls.done:
+	case <-time.After(30 * time.Second):
+		return errors.New("timed out exchanging Google authorization code")
+	}
+
+	ls.mu.Lock()
+	st := ls.state
+	errMsg := ls.errMsg
+	ls.mu.Unlock()
+	s.mu.Lock()
+	s.authStamp = time.Time{}
+	s.mu.Unlock()
+	if st != "succeeded" {
+		if errMsg == "" {
+			errMsg = "Google authorization code rejected"
+		}
+		return errors.New(errMsg)
+	}
+	return nil
 }
 
 func (s *Supervisor) LoginStatus() LoginSnapshot {
@@ -297,6 +358,12 @@ func (s *Supervisor) CancelLogin() {
 func (s *Supervisor) Logout() {
 	s.CancelLogin()
 	s.Stop()
+	s.mu.Lock()
+	s.authStamp = time.Time{}
+	s.authLogged = false
+	s.authMethod = "none"
+	s.authEmail = ""
+	s.mu.Unlock()
 	for _, p := range s.tokenFiles() {
 		_ = os.Remove(p)
 	}

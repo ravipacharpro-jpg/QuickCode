@@ -1,5 +1,6 @@
 package dev.quickcode.mobile.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -35,6 +37,7 @@ import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.StudioSection
+import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 
 @Composable
@@ -90,7 +93,8 @@ private fun PtySection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
 
         Surface(
             color = QuickCodeColors.SurfaceCard,
-            shape = RoundedCornerShape(12.dp),
+            shape = QuickCodeCardDefaults.CompactShape,
+            border = QuickCodeCardDefaults.Border,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             Text(
@@ -99,6 +103,19 @@ private fun PtySection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
                 color = QuickCodeColors.InkPrimary,
                 modifier = Modifier.padding(12.dp).verticalScroll(rememberScrollState()),
             )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf("uname -a", "pwd", "ls -la /root/.local/bin", "agy --version").forEach { cmd ->
+                AssistChip(
+                    enabled = runtimeReady,
+                    onClick = { dispatch(QuickCodeIntent.SendPtyInput(cmd)) },
+                    label = { Text(cmd, style = MaterialTheme.typography.labelSmall) },
+                )
+            }
         }
 
         Row(
@@ -137,7 +154,11 @@ private fun FilesSection(state: QuickCodeSnapshot, dispatch: (QuickCodeIntent) -
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(14.dp)) {
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                shape = QuickCodeCardDefaults.Shape,
+                border = QuickCodeCardDefaults.Border,
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -185,7 +206,11 @@ private fun FilesSection(state: QuickCodeSnapshot, dispatch: (QuickCodeIntent) -
         }
 
         items(state.files, key = { it.relativePath }) { entry ->
-            Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(10.dp)) {
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                shape = QuickCodeCardDefaults.CompactShape,
+                border = QuickCodeCardDefaults.Border,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -226,7 +251,11 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(14.dp)) {
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                shape = QuickCodeCardDefaults.Shape,
+                border = QuickCodeCardDefaults.Border,
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -270,7 +299,11 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
 
         if (state.git.porcelain.isNotEmpty()) {
             item {
-                Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(12.dp)) {
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = QuickCodeCardDefaults.CompactShape,
+                    border = QuickCodeCardDefaults.Border,
+                ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                         Text("Working Tree Changes", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.Amber)
                         state.git.porcelain.forEach { line ->
@@ -296,7 +329,11 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
 
         if (state.git.logLines.isNotEmpty()) {
             item {
-                Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(12.dp)) {
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = QuickCodeCardDefaults.CompactShape,
+                    border = QuickCodeCardDefaults.Border,
+                ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Recent Commits", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.Emerald)
                         state.git.logLines.forEach { line ->
@@ -322,7 +359,11 @@ private fun ChannelsSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dis
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(14.dp)) {
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                shape = QuickCodeCardDefaults.Shape,
+                border = QuickCodeCardDefaults.Border,
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = "Telegram & Webhook Channel Bridge (agentd)",
@@ -384,7 +425,11 @@ private fun ChannelsSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dis
         }
 
         items(state.channels.history) { rec ->
-            Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(10.dp)) {
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                shape = QuickCodeCardDefaults.CompactShape,
+                border = QuickCodeCardDefaults.Border,
+            ) {
                 Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
                     Text(
                         text = "${rec.channel} • ${if (rec.delivered) "DELIVERED" else "FAILED"}",

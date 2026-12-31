@@ -27,6 +27,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.quickcode.mobile.data.gateway.QuickCodeGateway
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
+import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 
 @Composable
@@ -42,9 +43,13 @@ internal fun BrowserScreen(
         modifier = Modifier.fillMaxSize().padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(14.dp)) {
+        Surface(
+            color = QuickCodeColors.SurfaceCard,
+            shape = QuickCodeCardDefaults.Shape,
+            border = QuickCodeCardDefaults.Border,
+        ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
@@ -82,23 +87,36 @@ internal fun BrowserScreen(
                     }
                 }
 
+                OutlinedTextField(
+                    value = jsInput,
+                    onValueChange = { jsInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("CDP Runtime.evaluate") },
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedTextField(
-                        value = jsInput,
-                        onValueChange = { jsInput = it },
+                    OutlinedButton(
                         modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        label = { Text("CDP Runtime.evaluate") },
-                    )
-                    OutlinedButton(onClick = { dispatch(QuickCodeIntent.BrowserEvaluate(jsInput)) }) {
+                        onClick = { dispatch(QuickCodeIntent.BrowserEvaluate(jsInput)) },
+                    ) {
                         Text("Eval")
                     }
-                    OutlinedButton(onClick = { dispatch(QuickCodeIntent.BrowserDomSnapshot) }) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = { dispatch(QuickCodeIntent.BrowserDomSnapshot) },
+                    ) {
                         Text("DOM")
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f),
+                        onClick = { dispatch(QuickCodeIntent.BrowserCdpScreenshot) },
+                    ) {
+                        Text("Shot")
                     }
                 }
 
@@ -112,7 +130,8 @@ internal fun BrowserScreen(
 
         Surface(
             color = QuickCodeColors.SurfaceCard,
-            shape = RoundedCornerShape(14.dp),
+            shape = QuickCodeCardDefaults.Shape,
+            border = QuickCodeCardDefaults.Border,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
             AndroidView(

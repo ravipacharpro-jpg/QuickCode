@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
+import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 
 @Composable
@@ -41,7 +42,8 @@ internal fun AgentsScreen(
         item {
             Surface(
                 color = QuickCodeColors.SurfaceCard,
-                shape = RoundedCornerShape(16.dp),
+                shape = QuickCodeCardDefaults.Shape,
+                border = QuickCodeCardDefaults.Border,
             ) {
                 Column(
                     modifier = Modifier
@@ -51,10 +53,10 @@ internal fun AgentsScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Universal MCP & PRoot Runtime",
                                 style = MaterialTheme.typography.titleMedium,
@@ -92,7 +94,8 @@ internal fun AgentsScreen(
         items(state.catalog, key = { it.kind.id }) { item ->
             Surface(
                 color = QuickCodeColors.SurfaceCard,
-                shape = RoundedCornerShape(16.dp),
+                shape = QuickCodeCardDefaults.Shape,
+                border = if (item.installed) QuickCodeCardDefaults.GlowBorder else QuickCodeCardDefaults.Border,
             ) {
                 Column(
                     modifier = Modifier

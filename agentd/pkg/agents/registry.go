@@ -288,22 +288,32 @@ func ProbeVersion(homeDir, bin string) string {
 }
 
 type Registry struct {
-	mu      sync.RWMutex
-	homeDir string
-	bins    map[Kind]string
-	runners map[Kind]Runner
-	tasks   map[string]*Task
-	cancels map[string]context.CancelFunc
-	seq     int64
+	mu           sync.RWMutex
+	homeDir      string
+	bins         map[Kind]string
+	runners      map[Kind]Runner
+	tasks        map[string]*Task
+	cancels      map[string]context.CancelFunc
+	versionCache map[string]cachedVersion
+	probing      map[string]bool
+	seq          int64
+}
+
+type cachedVersion struct {
+	size    int64
+	modUnix int64
+	version string
 }
 
 func NewRegistry() *Registry {
 	return &Registry{
-		homeDir: ResolveHomeDir(""),
-		bins:    make(map[Kind]string),
-		runners: make(map[Kind]Runner),
-		tasks:   make(map[string]*Task),
-		cancels: make(map[string]context.CancelFunc),
+		homeDir:      ResolveHomeDir(""),
+		bins:         make(map[Kind]string),
+		runners:      make(map[Kind]Runner),
+		tasks:        make(map[string]*Task),
+		cancels:      make(map[string]context.CancelFunc),
+		versionCache: make(map[string]cachedVersion),
+		probing:      make(map[string]bool),
 	}
 }
 
@@ -401,11 +411,39 @@ func (r *Registry) Catalog(probeVersions bool) []AgentInfo {
 			BinaryPath:  resolved,
 		}
 		if resolved != "" && probeVersions {
-			info.Version = ProbeVersion(home, resolved)
+			info.Version = r.cachedOrAsyncProbe(home, resolved)
 		}
 		out = append(out, info)
 	}
 	return out
+}
+
+func (r *Registry) cachedOrAsyncProbe(home, bin string) string {
+	fi, err := os.Stat(bin)
+	if err != nil {
+		return ""
+	}
+	r.mu.Lock()
+	if cv, ok := r.versionCache[bin]; ok && cv.size == fi.Size() && cv.modUnix == fi.ModTime().UnixNano() {
+		r.mu.Unlock()
+		return cv.version
+	}
+	alreadyProbing := r.probing[bin]
+	if !alreadyProbing {
+		r.probing[bin] = true
+	}
+	r.mu.Unlock()
+
+	if !alreadyProbing {
+		go func(b string, sz, mod int64) {
+			ver := ProbeVersion(home, b)
+			r.mu.Lock()
+			r.versionCache[b] = cachedVersion{size: sz, modUnix: mod, version: ver}
+			delete(r.probing, b)
+			r.mu.Unlock()
+		}(bin, fi.Size(), fi.ModTime().UnixNano())
+	}
+	return ""
 }
 
 func (r *Registry) ExecShell(ctx context.Context, workspace, command string) (string, int, error) {

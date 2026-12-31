@@ -1,5 +1,6 @@
 package dev.quickcode.mobile.data.gateway
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -22,16 +23,15 @@ import dev.quickcode.mobile.domain.AgentCatalogItem
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AgyHubUiState
 import dev.quickcode.mobile.domain.BootstrapPhase
-import dev.quickcode.mobile.domain.ChannelBridgeUiState
 import dev.quickcode.mobile.domain.ChannelDeliveryUi
 import dev.quickcode.mobile.domain.DelegatedTaskUi
-import dev.quickcode.mobile.domain.InternalPhoneUiState
 import dev.quickcode.mobile.domain.McpToolUi
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.RuntimeStatusUi
 import dev.quickcode.mobile.domain.VoicePhase
 import dev.quickcode.mobile.domain.WorkedToolCard
+import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -52,11 +52,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Full Phase 1 + 2 + 3 Gateway:
- * - Zero-manual PRoot Ubuntu 24.04.5 + quickcode-agentd + Universal MCP /mcp
- * - Binary Voice.proto Live Voice (agy --hub /voice/ws)
- * - Layer 1/2/3 Phone Automation + Accessibility Find->Act->Prove + VirtualDisplay + WebView CDP
- * - Real /dev/ptmx PTY Terminal + Path-Safe File Editor + Git + Telegram/Webhook Channels + Worked Cards
+ * Unified Phase 1 + 2 + 3 Gateway with single-source-of-truth runtime detection,
+ * non-blocking polling, OAuth clipboard hand-over assistance, and reverse MCP bridge.
  */
 internal class QuickCodeGateway(
     context: Context,
@@ -80,7 +77,7 @@ internal class QuickCodeGateway(
     )
     private val http = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -93,6 +90,7 @@ internal class QuickCodeGateway(
     val snapshot: StateFlow<QuickCodeSnapshot> = _snapshot.asStateFlow()
 
     init {
+        syncDiskTruth()
         refreshInternalTelemetry()
         refreshFiles("")
         observeFlows()
@@ -103,6 +101,12 @@ internal class QuickCodeGateway(
 
     fun latestVScreenBitmap(): Bitmap? = virtualScreen.latestFrameBitmap()
 
+    fun onAppResumed() {
+        checkClipboardForAuthRedirect()
+        refreshInternalTelemetry()
+        scope.launch { refreshDaemonState(probeVersions = false) }
+    }
+
     fun dispatch(intent: QuickCodeIntent) {
         when (intent) {
             is QuickCodeIntent.SelectTab -> _snapshot.update { it.copy(tab = intent.tab) }
@@ -112,13 +116,30 @@ internal class QuickCodeGateway(
             is QuickCodeIntent.StartAgyInstall -> scope.launch { requestInstall(AgentKind.ANTIGRAVITY) }
             is QuickCodeIntent.InstallAgent -> scope.launch { requestInstall(intent.agent) }
             is QuickCodeIntent.StartGoogleLogin -> scope.launch { startGoogleOAuth() }
+            is QuickCodeIntent.ReopenGoogleLoginUrl -> {
+                val url = _snapshot.value.agyHub.loginUrl
+                if (url.startsWith("https://")) openUrlInBrowser(url)
+            }
             is QuickCodeIntent.SubmitGoogleAuthInput -> scope.launch { submitGoogleAuthCode(intent.input) }
+            is QuickCodeIntent.PasteClipboardLogin -> {
+                val clip = readClipboardRedirect()
+                if (!clip.isNullOrBlank()) {
+                    scope.launch { submitGoogleAuthCode(clip) }
+                } else {
+                    _snapshot.update {
+                        it.copy(agyHub = it.agyHub.copy(loginError = "No redirect URL or code in clipboard yet. Copy the address bar URL or code from Chrome first."))
+                    }
+                }
+            }
             is QuickCodeIntent.LogoutGoogle -> scope.launch { logoutGoogle() }
-            is QuickCodeIntent.StartAgyHub -> scope.launch { postDaemon("/api/agy/hub/start", "{}"); refreshDaemonState(probeVersions = true) }
+            is QuickCodeIntent.StartAgyHub -> scope.launch {
+                runCatching { postDaemon("/api/agy/hub/start", "{}") }
+                refreshDaemonState(probeVersions = false)
+            }
             is QuickCodeIntent.StopAgyHub -> scope.launch {
                 voice.stopCall()
-                postDaemon("/api/agy/hub/stop", "{}")
-                refreshDaemonState(probeVersions = true)
+                runCatching { postDaemon("/api/agy/hub/stop", "{}") }
+                refreshDaemonState(probeVersions = false)
             }
             is QuickCodeIntent.ToggleVoiceCall -> scope.launch { toggleVoiceCall() }
             is QuickCodeIntent.ToggleVoiceMute -> {
@@ -140,13 +161,14 @@ internal class QuickCodeGateway(
             is QuickCodeIntent.SendVoiceOrAgentPrompt -> scope.launch { sendPrompt(intent.prompt) }
             is QuickCodeIntent.StopTask -> scope.launch {
                 val body = JSONObject().put("task_id", intent.taskId).toString()
-                postDaemon("/api/agents/tasks/stop", body)
+                runCatching { postDaemon("/api/agents/tasks/stop", body) }
                 refreshDaemonState(probeVersions = false)
             }
             is QuickCodeIntent.ToggleWorkedCard -> _snapshot.update { cur ->
                 cur.copy(workedCards = cur.workedCards.map { if (it.id == intent.id) it.copy(expanded = !it.expanded) else it })
             }
             is QuickCodeIntent.RefreshAll -> scope.launch {
+                syncDiskTruth()
                 refreshInternalTelemetry()
                 refreshFiles(_snapshot.value.currentDir)
                 refreshDaemonState(probeVersions = true)
@@ -217,11 +239,18 @@ internal class QuickCodeGateway(
                 val res = browserEngine.domSnapshot()
                 recordWorked("CDP DOM", "browser.dom", if (res.isSuccess) "Done" else "Error", System.currentTimeMillis() - t0, res.fold({ it }, { it.message.orEmpty() }))
             }
-            is QuickCodeIntent.BrowserCdpScreenshot -> scope.launch { browserEngine.captureScreenshotBase64() }
+            is QuickCodeIntent.BrowserCdpScreenshot -> scope.launch {
+                val t0 = System.currentTimeMillis()
+                val res = browserEngine.captureScreenshotBase64()
+                recordWorked("CDP Screenshot", "browser.screenshot", if (res.isSuccess) "Done" else "Error", System.currentTimeMillis() - t0, res.fold({ "${it.length} b64 chars" }, { it.message.orEmpty() }))
+            }
 
             // Phase 3
             is QuickCodeIntent.StartPtySession -> scope.launch { ptyTerminal.ensureStarted() }
-            is QuickCodeIntent.SendPtyInput -> ptyTerminal.writeLine(intent.line)
+            is QuickCodeIntent.SendPtyInput -> scope.launch {
+                ptyTerminal.ensureStarted()
+                ptyTerminal.writeLine(intent.line)
+            }
             is QuickCodeIntent.SendPtyCtrlC -> ptyTerminal.sendCtrlC()
             is QuickCodeIntent.StopPtySession -> ptyTerminal.stop()
             is QuickCodeIntent.ListDirectory -> refreshFiles(intent.relPath)
@@ -274,6 +303,72 @@ internal class QuickCodeGateway(
             }
             is QuickCodeIntent.SaveChannelConfig -> scope.launch { saveChannelConfig(intent.botToken, intent.chatId, intent.webhookUrl) }
             is QuickCodeIntent.SendChannelTest -> scope.launch { sendChannelTest(intent.channel, intent.text) }
+        }
+    }
+
+    private fun diskBinaryPath(kind: AgentKind): File? {
+        val rootfs = installer.layout.rootfs
+        val candidates = when (kind) {
+            AgentKind.ANTIGRAVITY -> listOf("root/.local/bin/agy", "usr/local/bin/agy")
+            AgentKind.OPENCODE -> listOf("root/.local/bin/opencode", "root/.opencode/bin/opencode", "usr/local/bin/opencode")
+            AgentKind.CLAUDE -> listOf("root/.local/bin/claude", "usr/local/bin/claude")
+            AgentKind.CODEX -> listOf("root/.local/bin/codex", "usr/local/bin/codex")
+            AgentKind.DSH -> listOf("root/.local/bin/dsh", "usr/local/bin/dsh")
+        }
+        return candidates.map { File(rootfs, it) }.firstOrNull { it.exists() }
+    }
+
+    /** Single source of truth from rootfs binaries & OAuth token files so UI never shows false "missing". */
+    private fun syncDiskTruth() {
+        val agyBin = diskBinaryPath(AgentKind.ANTIGRAVITY)
+        val oauthTok = listOf(
+            File(installer.layout.rootfs, "root/.gemini/jetski-standalone-oauth-token-unified"),
+            File(installer.layout.rootfs, "root/.gemini/jetski-standalone-oauth-token"),
+        ).firstOrNull { it.isFile && it.length() > 0L }
+
+        _snapshot.update { cur ->
+            val updatedCat = cur.catalog.map { item ->
+                val disk = diskBinaryPath(item.kind)
+                if (disk != null && !item.installed) {
+                    item.copy(installed = true, binaryPath = "/" + disk.relativeTo(installer.layout.rootfs).path)
+                } else {
+                    item
+                }
+            }
+            cur.copy(
+                catalog = updatedCat,
+                agyHub = cur.agyHub.copy(
+                    installed = cur.agyHub.installed || (agyBin != null),
+                    loggedIn = cur.agyHub.loggedIn || (oauthTok != null),
+                ),
+            )
+        }
+    }
+
+    private fun readClipboardRedirect(): String? {
+        val cm = appContext.getSystemService(ClipboardManager::class.java) ?: return null
+        val text = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(appContext)?.toString()?.trim()
+            ?: return null
+        val looksLikeOAuth = text.contains("code=", ignoreCase = true) ||
+            text.startsWith("http://127.0.0.1") ||
+            text.startsWith("http://localhost") ||
+            text.startsWith("4/")
+        return text.takeIf { looksLikeOAuth }
+    }
+
+    private fun checkClipboardForAuthRedirect() {
+        val hint = readClipboardRedirect().orEmpty()
+        if (hint.isNotEmpty()) {
+            _snapshot.update { it.copy(agyHub = it.agyHub.copy(clipboardRedirectHint = hint)) }
+        }
+    }
+
+    private fun openUrlInBrowser(url: String) {
+        runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(viewIntent)
+        }.onFailure { err ->
+            _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginError = "Could not open browser: ${err.message}")) }
         }
     }
 
@@ -356,6 +451,7 @@ internal class QuickCodeGateway(
                         }
                     }
                     is BootstrapState.Ready -> {
+                        syncDiskTruth()
                         updateRuntime(BootstrapPhase.STARTING_DAEMON, "Booting quickcode-agentd inside ${st.releaseName}…", 0.92f)
                         bootSupervisor(st.releaseName)
                     }
@@ -392,11 +488,14 @@ internal class QuickCodeGateway(
                     ),
                 )
             }
+            syncDiskTruth()
             refreshDaemonState(probeVersions = true)
             fetchMcpTools()
             val gs = studioEngine.inspectGit()
             _snapshot.update { it.copy(git = gs) }
-            val agyInstalled = _snapshot.value.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
+
+            val agyOnDisk = diskBinaryPath(AgentKind.ANTIGRAVITY) != null
+            val agyInstalled = agyOnDisk || (_snapshot.value.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true)
             if (!agyInstalled && autoProvisionedAgy.compareAndSet(false, true)) {
                 requestInstall(AgentKind.ANTIGRAVITY)
             }
@@ -416,118 +515,146 @@ internal class QuickCodeGateway(
     private suspend fun pollDaemonLoop() {
         while (true) {
             delay(2000)
+            syncDiskTruth()
             if (endpoint != null) {
-                refreshDaemonState(probeVersions = false)
+                refreshDaemonState(probeVersions = true)
             }
         }
     }
 
     private fun refreshDaemonState(probeVersions: Boolean) {
-        val ep = endpoint ?: return
-        runCatching {
-            val agentsRaw = getDaemon("/api/agents" + if (probeVersions) "?probe=1" else "")
-            val hubRaw = getDaemon("/api/agy/hub/status")
-            val loginRaw = getDaemon("/api/agy/auth/login")
-            val channelsRaw = getDaemon("/api/channels/config")
+        endpoint ?: return
 
-            val agentsJson = JSONObject(agentsRaw)
-            val catArr = agentsJson.optJSONArray("catalog") ?: JSONArray()
-            val jobsArr = agentsJson.optJSONArray("jobs") ?: JSONArray()
-            val tasksArr = agentsJson.optJSONArray("tasks") ?: JSONArray()
+        val agentsRaw = runCatching { getDaemon("/api/agents" + if (probeVersions) "?probe=1" else "") }.getOrNull()
+        val hubRaw = runCatching { getDaemon("/api/agy/hub/status") }.getOrNull()
+        val loginRaw = runCatching { getDaemon("/api/agy/auth/login") }.getOrNull()
+        val channelsRaw = runCatching { getDaemon("/api/channels/config") }.getOrNull()
 
-            val jobByKind = mutableMapOf<String, JSONObject>()
-            for (i in 0 until jobsArr.length()) {
-                val j = jobsArr.getJSONObject(i)
-                jobByKind[j.optString("agent")] = j
+        if (agentsRaw != null) {
+            runCatching {
+                val agentsJson = JSONObject(agentsRaw)
+                val catArr = agentsJson.optJSONArray("catalog") ?: JSONArray()
+                val jobsArr = agentsJson.optJSONArray("jobs") ?: JSONArray()
+                val tasksArr = agentsJson.optJSONArray("tasks") ?: JSONArray()
+
+                val jobByKind = mutableMapOf<String, JSONObject>()
+                for (i in 0 until jobsArr.length()) {
+                    val j = jobsArr.getJSONObject(i)
+                    jobByKind[j.optString("agent")] = j
+                }
+
+                val catalog = buildList {
+                    for (i in 0 until catArr.length()) {
+                        val obj = catArr.getJSONObject(i)
+                        val kindStr = obj.optString("kind")
+                        val kind = AgentKind.entries.firstOrNull { it.id == kindStr } ?: continue
+                        val job = jobByKind[kindStr]
+                        val disk = diskBinaryPath(kind)
+                        val installed = obj.optBoolean("installed", false) || (disk != null)
+                        val binPath = obj.optString("binary_path", "").ifBlank {
+                            disk?.let { "/" + it.relativeTo(installer.layout.rootfs).path }.orEmpty()
+                        }
+                        add(
+                            AgentCatalogItem(
+                                kind = kind,
+                                installed = installed,
+                                binaryPath = binPath,
+                                version = obj.optString("version", ""),
+                                installing = job?.optBoolean("running", false) == true,
+                                installStage = job?.optString("stage", "") ?: "",
+                                installLog = job?.optString("log", "") ?: "",
+                            ),
+                        )
+                    }
+                }
+
+                val tasks = buildList {
+                    for (i in 0 until tasksArr.length()) {
+                        val t = tasksArr.getJSONObject(i)
+                        val kind = AgentKind.entries.firstOrNull { it.id == t.optString("agent") } ?: continue
+                        add(
+                            DelegatedTaskUi(
+                                id = t.optString("id"),
+                                agent = kind,
+                                prompt = t.optString("prompt"),
+                                status = t.optString("status"),
+                                output = t.optString("output", ""),
+                                error = t.optString("error", ""),
+                            ),
+                        )
+                    }
+                }.reversed()
+
+                _snapshot.update { cur ->
+                    val agyInstalled = catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
+                    cur.copy(
+                        catalog = catalog.ifEmpty { cur.catalog },
+                        tasks = tasks,
+                        agyHub = cur.agyHub.copy(installed = cur.agyHub.installed || agyInstalled),
+                    )
+                }
             }
+        }
 
-            val catalog = buildList {
-                for (i in 0 until catArr.length()) {
-                    val obj = catArr.getJSONObject(i)
-                    val kindStr = obj.optString("kind")
-                    val kind = AgentKind.entries.firstOrNull { it.id == kindStr } ?: continue
-                    val job = jobByKind[kindStr]
-                    add(
-                        AgentCatalogItem(
-                            kind = kind,
-                            installed = obj.optBoolean("installed", false),
-                            binaryPath = obj.optString("binary_path", ""),
-                            version = obj.optString("version", ""),
-                            installing = job?.optBoolean("running", false) == true,
-                            installStage = job?.optString("stage", "") ?: "",
-                            installLog = job?.optString("log", "") ?: "",
+        if (hubRaw != null || loginRaw != null) {
+            runCatching {
+                val hubJson = hubRaw?.let(::JSONObject)
+                val loginJson = loginRaw?.let(::JSONObject)
+                _snapshot.update { cur ->
+                    val agyDisk = diskBinaryPath(AgentKind.ANTIGRAVITY) != null
+                    val agyCat = cur.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
+                    val prev = cur.agyHub
+                    val installed = (hubJson?.optBoolean("installed", false) == true) || agyDisk || agyCat || prev.installed
+                    cur.copy(
+                        agyHub = prev.copy(
+                            installed = installed,
+                            running = hubJson?.optBoolean("running", prev.running) ?: prev.running,
+                            hubPort = hubJson?.optInt("hub_port", prev.hubPort) ?: prev.hubPort,
+                            csrfToken = hubJson?.optString("csrf_token", prev.csrfToken) ?: prev.csrfToken,
+                            voiceReady = hubJson?.optBoolean("voice_ready", prev.voiceReady) ?: prev.voiceReady,
+                            voiceState = hubJson?.optString("voice_state", prev.voiceState) ?: prev.voiceState,
+                            loggedIn = hubJson?.optBoolean("logged_in", prev.loggedIn) ?: prev.loggedIn,
+                            email = hubJson?.optString("email", prev.email) ?: prev.email,
+                            loginState = loginJson?.optString("state", prev.loginState) ?: prev.loginState,
+                            loginUrl = loginJson?.optString("action_url", prev.loginUrl)?.ifBlank { prev.loginUrl } ?: prev.loginUrl,
+                            loginError = loginJson?.optString("error", prev.loginError) ?: prev.loginError,
+                            lastError = hubJson?.optString("last_error", prev.lastError) ?: prev.lastError,
                         ),
                     )
                 }
             }
+        }
 
-            val tasks = buildList {
-                for (i in 0 until tasksArr.length()) {
-                    val t = tasksArr.getJSONObject(i)
-                    val kind = AgentKind.entries.firstOrNull { it.id == t.optString("agent") } ?: continue
-                    add(
-                        DelegatedTaskUi(
-                            id = t.optString("id"),
-                            agent = kind,
-                            prompt = t.optString("prompt"),
-                            status = t.optString("status"),
-                            output = t.optString("output", ""),
-                            error = t.optString("error", ""),
+        if (channelsRaw != null) {
+            runCatching {
+                val chJson = JSONObject(channelsRaw)
+                val histArr = chJson.optJSONArray("history") ?: JSONArray()
+                val hist = buildList {
+                    for (i in 0 until histArr.length()) {
+                        val item = histArr.getJSONObject(i)
+                        add(
+                            ChannelDeliveryUi(
+                                channel = item.optString("channel"),
+                                text = item.optString("text"),
+                                delivered = item.optBoolean("delivered", false),
+                                error = item.optString("error", ""),
+                            ),
+                        )
+                    }
+                }.reversed()
+                _snapshot.update { cur ->
+                    cur.copy(
+                        channels = cur.channels.copy(
+                            telegramConfigured = chJson.optBoolean("telegram_configured", false),
+                            telegramChatId = chJson.optString("telegram_chat_id", ""),
+                            webhookConfigured = chJson.optBoolean("webhook_configured", false),
+                            webhookUrl = chJson.optString("webhook_url", ""),
+                            recentCount = chJson.optInt("recent_count", 0),
+                            history = hist,
                         ),
                     )
                 }
-            }.reversed()
-
-            val hubJson = JSONObject(hubRaw)
-            val loginJson = JSONObject(loginRaw)
-            val hubState = AgyHubUiState(
-                installed = hubJson.optBoolean("installed", false),
-                running = hubJson.optBoolean("running", false),
-                hubPort = hubJson.optInt("hub_port", 1235),
-                csrfToken = hubJson.optString("csrf_token", ""),
-                voiceReady = hubJson.optBoolean("voice_ready", false),
-                voiceState = hubJson.optString("voice_state", "stopped"),
-                loggedIn = hubJson.optBoolean("logged_in", false),
-                email = hubJson.optString("email", ""),
-                loginState = loginJson.optString("state", "idle"),
-                loginUrl = loginJson.optString("action_url", ""),
-                loginError = loginJson.optString("error", ""),
-                lastError = hubJson.optString("last_error", ""),
-            )
-
-            val chJson = JSONObject(channelsRaw)
-            val histArr = chJson.optJSONArray("history") ?: JSONArray()
-            val hist = buildList {
-                for (i in 0 until histArr.length()) {
-                    val item = histArr.getJSONObject(i)
-                    add(
-                        ChannelDeliveryUi(
-                            channel = item.optString("channel"),
-                            text = item.optString("text"),
-                            delivered = item.optBoolean("delivered", false),
-                            error = item.optString("error", ""),
-                        ),
-                    )
-                }
-            }.reversed()
-
-            _snapshot.update { cur ->
-                cur.copy(
-                    agyHub = hubState,
-                    catalog = catalog.ifEmpty { cur.catalog },
-                    tasks = tasks,
-                    channels = cur.channels.copy(
-                        telegramConfigured = chJson.optBoolean("telegram_configured", false),
-                        telegramChatId = chJson.optString("telegram_chat_id", ""),
-                        webhookConfigured = chJson.optBoolean("webhook_configured", false),
-                        webhookUrl = chJson.optString("webhook_url", ""),
-                        recentCount = chJson.optInt("recent_count", 0),
-                        history = hist,
-                    ),
-                )
             }
-        }.onFailure { err ->
-            Log.d(TAG, "Daemon refresh error: ${err.message} (${ep.baseUrl})")
         }
     }
 
@@ -589,44 +716,66 @@ internal class QuickCodeGateway(
     }
 
     private fun startGoogleOAuth() {
+        _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginBusy = true, loginError = "")) }
         runCatching {
             val raw = postDaemon("/api/agy/auth/login", "{}")
             val obj = JSONObject(raw)
             val actionUrl = obj.optString("action_url", "")
-            refreshDaemonState(probeVersions = false)
+            _snapshot.update {
+                it.copy(
+                    agyHub = it.agyHub.copy(
+                        loginBusy = false,
+                        loginState = obj.optString("state", "pending"),
+                        loginUrl = actionUrl,
+                        loginError = obj.optString("error", ""),
+                    ),
+                )
+            }
             if (actionUrl.startsWith("https://")) {
-                val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(actionUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                appContext.startActivity(viewIntent)
+                openUrlInBrowser(actionUrl)
+            } else if (obj.optString("error", "").isBlank()) {
+                _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginError = "agy login started without browser URL — retry once")) }
             }
         }.onFailure { err ->
-            _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginError = err.message ?: "Login start failed")) }
+            _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginBusy = false, loginError = err.message ?: "Login start failed")) }
         }
     }
 
     private fun submitGoogleAuthCode(input: String) {
+        _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginBusy = true, loginError = "")) }
         runCatching {
-            val body = JSONObject().put("input", input).toString()
+            val body = JSONObject().put("input", input.trim()).toString()
             postDaemon("/api/agy/auth/complete", body)
-            Thread.sleep(600)
             postDaemon("/api/agy/hub/start", "{}")
+            _snapshot.update {
+                it.copy(
+                    agyHub = it.agyHub.copy(
+                        loginBusy = false,
+                        clipboardRedirectHint = "",
+                        loginError = "",
+                    ),
+                )
+            }
+            recordWorked("Google OAuth + agy --hub", "agy.auth.complete", "Active", 0L, "OAuth token verified and agy --hub started")
             refreshDaemonState(probeVersions = true)
         }.onFailure { err ->
-            _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginError = err.message ?: "Submit failed")) }
+            _snapshot.update { it.copy(agyHub = it.agyHub.copy(loginBusy = false, loginError = err.message ?: "Authorization failed")) }
         }
     }
 
     private fun logoutGoogle() {
         voice.stopCall()
         runCatching { postDaemon("/api/agy/auth/logout", "{}") }
-        refreshDaemonState(probeVersions = true)
+        refreshDaemonState(probeVersions = false)
     }
 
     private suspend fun toggleVoiceCall() {
         if (voice.isRunning) {
             voice.stopCall()
-            _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE, voiceStatusText = "Call stopped") }
+            _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE, voiceStatusText = "Call ended") }
             return
         }
+        syncDiskTruth()
         val hub = _snapshot.value.agyHub
         if (!hub.installed) {
             requestInstall(AgentKind.ANTIGRAVITY)
@@ -634,11 +783,12 @@ internal class QuickCodeGateway(
             return
         }
         if (!hub.loggedIn) {
-            _snapshot.update { it.copy(voiceStatusText = "Sign in with Google to start Live Voice") }
+            _snapshot.update { it.copy(voiceStatusText = "User hand-over needed: Complete Google Sign-In below") }
             return
         }
         if (!hub.running || !hub.voiceReady) {
-            postDaemon("/api/agy/hub/start", "{}")
+            _snapshot.update { it.copy(voicePhase = VoicePhase.CONNECTING, voiceStatusText = "Starting agy --hub voice service…") }
+            runCatching { postDaemon("/api/agy/hub/start", "{}") }
             refreshDaemonState(probeVersions = false)
         }
         val latestHub = _snapshot.value.agyHub

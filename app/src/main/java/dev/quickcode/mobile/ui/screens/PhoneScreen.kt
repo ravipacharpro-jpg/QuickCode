@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.data.gateway.QuickCodeGateway
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
+import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 
 @Composable
@@ -52,7 +53,11 @@ internal fun PhoneScreen(
     ) {
         // Layer 1: Internal Zero-Screenshot APIs
         item {
-            Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(16.dp)) {
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                shape = QuickCodeCardDefaults.Shape,
+                border = QuickCodeCardDefaults.Border,
+            ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -100,7 +105,11 @@ internal fun PhoneScreen(
 
         // Layer 2: Real AccessibilityService Find->Act->Prove + Safety Hand-Over + Overlay Orb
         item {
-            Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(16.dp)) {
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                shape = QuickCodeCardDefaults.Shape,
+                border = QuickCodeCardDefaults.Border,
+            ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -197,7 +206,11 @@ internal fun PhoneScreen(
 
         if (state.accessibility.nodes.isNotEmpty()) {
             items(state.accessibility.nodes.take(15), key = { it.index }) { node ->
-                Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(12.dp)) {
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = QuickCodeCardDefaults.CompactShape,
+                    border = QuickCodeCardDefaults.Border,
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -232,7 +245,11 @@ internal fun PhoneScreen(
 
         // VirtualDisplay (vscreen)
         item {
-            Surface(color = QuickCodeColors.SurfaceCard, shape = RoundedCornerShape(16.dp)) {
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                shape = QuickCodeCardDefaults.Shape,
+                border = QuickCodeCardDefaults.Border,
+            ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
