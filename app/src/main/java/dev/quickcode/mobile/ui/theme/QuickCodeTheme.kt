@@ -34,8 +34,19 @@ object QuickCodeColors {
 object QuickCodeCardDefaults {
     val Border = BorderStroke(1.dp, QuickCodeColors.SurfaceBorder)
     val GlowBorder = BorderStroke(1.dp, QuickCodeColors.SurfaceBorderGlow)
-    val Shape = RoundedCornerShape(18.dp)
+    val Shape = RoundedCornerShape(16.dp)
     val CompactShape = RoundedCornerShape(12.dp)
+}
+
+object QuickCodeSpace {
+    val ScreenH = 16.dp
+    val ScreenV = 12.dp
+    val SectionGap = 12.dp
+    val CardPad = 16.dp
+    val CompactPad = 12.dp
+    val RowGap = 8.dp
+    val ControlH = 44.dp
+    val CompactControlH = 40.dp
 }
 
 private val QuickCodeDarkScheme = darkColorScheme(

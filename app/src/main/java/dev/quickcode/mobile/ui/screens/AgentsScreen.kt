@@ -1,6 +1,7 @@
 package dev.quickcode.mobile.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +20,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -30,6 +35,7 @@ import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
+import dev.quickcode.mobile.ui.theme.QuickCodeSpace
 
 @Composable
 internal fun AgentsScreen(
@@ -38,11 +44,12 @@ internal fun AgentsScreen(
 ) {
     val runtimeReady = state.runtime.phase == BootstrapPhase.READY
     val installedCount = state.catalog.count { it.installed }
+    var expandedLogs by remember { mutableStateOf(setOf<String>()) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = QuickCodeSpace.ScreenV),
+        verticalArrangement = Arrangement.spacedBy(QuickCodeSpace.SectionGap),
     ) {
         item {
             Surface(
@@ -53,7 +60,7 @@ internal fun AgentsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(QuickCodeSpace.CardPad),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Row(
@@ -80,7 +87,7 @@ internal fun AgentsScreen(
                         }
                         if (runtimeReady) {
                             OutlinedButton(
-                                modifier = Modifier.height(40.dp),
+                                modifier = Modifier.height(QuickCodeSpace.CompactControlH),
                                 onClick = { dispatch(QuickCodeIntent.RefreshAll) },
                             ) {
                                 Text("Refresh")
@@ -116,6 +123,8 @@ internal fun AgentsScreen(
                 item.installed -> QuickCodeColors.AccentDim
                 else -> QuickCodeColors.SurfaceElevated
             }
+            val logOpen = item.installing || (item.kind.id in expandedLogs)
+
             Surface(
                 color = QuickCodeColors.SurfaceCard,
                 shape = QuickCodeCardDefaults.Shape,
@@ -124,7 +133,7 @@ internal fun AgentsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(QuickCodeSpace.CardPad),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Row(
@@ -181,25 +190,37 @@ internal fun AgentsScreen(
                     }
 
                     if (item.installLog.isNotBlank()) {
-                        Surface(
-                            color = QuickCodeColors.SurfaceElevated,
-                            border = QuickCodeCardDefaults.Border,
-                            shape = QuickCodeCardDefaults.CompactShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
+                        if (!item.installing) {
                             Text(
-                                text = item.installLog.lines().takeLast(6).joinToString("\n"),
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                text = if (logOpen) "Hide Install Log ▲" else "Show Install Log ▼",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = QuickCodeColors.InkMuted,
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier.clickable {
+                                    expandedLogs = if (item.kind.id in expandedLogs) expandedLogs - item.kind.id else expandedLogs + item.kind.id
+                                },
                             )
+                        }
+                        if (logOpen) {
+                            Surface(
+                                color = QuickCodeColors.SurfaceElevated,
+                                border = QuickCodeCardDefaults.Border,
+                                shape = QuickCodeCardDefaults.CompactShape,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = item.installLog.lines().takeLast(6).joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = QuickCodeColors.InkMuted,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
                         }
                     }
 
                     if (runtimeReady) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(QuickCodeSpace.RowGap),
                         ) {
                             if (item.installed) {
                                 OutlinedButton(
@@ -209,6 +230,12 @@ internal fun AgentsScreen(
                                 ) {
                                     Text("Reinstall", maxLines = 1)
                                 }
+                                OutlinedButton(
+                                    modifier = Modifier.weight(1f).height(42.dp),
+                                    onClick = { dispatch(QuickCodeIntent.TestAgent(item.kind)) },
+                                ) {
+                                    Text("Test", maxLines = 1)
+                                }
                                 Button(
                                     modifier = Modifier.weight(1f).height(42.dp),
                                     onClick = {
@@ -216,7 +243,7 @@ internal fun AgentsScreen(
                                         dispatch(QuickCodeIntent.SelectTab(QuickCodeTab.VOICE))
                                     },
                                 ) {
-                                    Text("Use in Hub", maxLines = 1)
+                                    Text("Use", maxLines = 1)
                                 }
                             } else {
                                 Button(
@@ -241,7 +268,7 @@ internal fun AgentsScreen(
                     shape = QuickCodeCardDefaults.CompactShape,
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(QuickCodeSpace.CardPad),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(

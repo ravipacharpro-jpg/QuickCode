@@ -379,7 +379,9 @@ private fun ChannelsSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dis
                     OutlinedTextField(
                         value = botToken,
                         onValueChange = { botToken = it },
-                        label = { Text("Telegram Bot Token") },
+                        label = {
+                            Text(if (state.channels.telegramConfigured) "Telegram Bot Token (saved — type to replace)" else "Telegram Bot Token")
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )

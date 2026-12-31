@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -77,18 +78,31 @@ internal fun BrowserScreen(
                         value = urlInput,
                         onValueChange = { urlInput = it },
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
                         singleLine = true,
                         label = { Text("URL") },
                     )
-                    Button(onClick = { dispatch(QuickCodeIntent.BrowserNavigate(urlInput)) }) {
+                    Button(
+                        modifier = Modifier.height(48.dp),
+                        onClick = { dispatch(QuickCodeIntent.BrowserNavigate(urlInput)) },
+                    ) {
                         Text("Go")
                     }
+                }
+
+                if (state.browser.loading) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = QuickCodeColors.Accent,
+                        trackColor = QuickCodeColors.SurfaceElevated,
+                    )
                 }
 
                 OutlinedTextField(
                     value = jsInput,
                     onValueChange = { jsInput = it },
                     modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
                     singleLine = true,
                     label = { Text("CDP Runtime.evaluate") },
                 )

@@ -24,6 +24,8 @@ import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AgyHubUiState
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.ChannelDeliveryUi
+import dev.quickcode.mobile.domain.ChatMessageUi
+import dev.quickcode.mobile.domain.ChatRole
 import dev.quickcode.mobile.domain.DelegatedTaskUi
 import dev.quickcode.mobile.domain.McpToolUi
 import dev.quickcode.mobile.domain.QuickCodeIntent
@@ -32,6 +34,9 @@ import dev.quickcode.mobile.domain.RuntimeStatusUi
 import dev.quickcode.mobile.domain.VoicePhase
 import dev.quickcode.mobile.domain.WorkedToolCard
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -83,6 +88,8 @@ internal class QuickCodeGateway(
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val autoProvisionedAgy = AtomicBoolean(false)
     private val cardSeq = AtomicLong(0L)
+    private val msgSeq = AtomicLong(0L)
+    private fun nowHhMm(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 
     @Volatile private var endpoint: AgentdEndpoint? = null
 
@@ -167,6 +174,12 @@ internal class QuickCodeGateway(
             is QuickCodeIntent.ToggleWorkedCard -> _snapshot.update { cur ->
                 cur.copy(workedCards = cur.workedCards.map { if (it.id == intent.id) it.copy(expanded = !it.expanded) else it })
             }
+            is QuickCodeIntent.SetVoiceConsoleExpanded -> _snapshot.update { it.copy(voiceConsoleExpanded = intent.expanded) }
+            is QuickCodeIntent.TestAgent -> scope.launch {
+                _snapshot.update { it.copy(selectedAgent = intent.agent) }
+                sendPrompt("Respond briefly with OK and confirm your CLI works in this workspace.", intent.agent)
+            }
+            is QuickCodeIntent.ClearChat -> _snapshot.update { it.copy(chatMessages = emptyList(), workedCards = emptyList()) }
             is QuickCodeIntent.RefreshAll -> scope.launch {
                 syncDiskTruth()
                 refreshInternalTelemetry()
@@ -189,9 +202,13 @@ internal class QuickCodeGateway(
             }
             is QuickCodeIntent.OpenAccessibilitySettings -> internalPhone.openAccessibilitySettings()
             is QuickCodeIntent.SetOverlayOrbEnabled -> {
-                QuickCodeAccessibilityService.overlayEnabledPref = intent.enabled
-                QuickCodeAccessibilityService.instance?.setOverlayEnabled(intent.enabled)
-                _snapshot.update { it.copy(accessibility = it.accessibility.copy(overlayVisible = intent.enabled)) }
+                if (!QuickCodeAccessibilityService.state.value.connected) {
+                    internalPhone.openAccessibilitySettings()
+                } else {
+                    QuickCodeAccessibilityService.overlayEnabledPref = intent.enabled
+                    QuickCodeAccessibilityService.instance?.setOverlayEnabled(intent.enabled)
+                    _snapshot.update { it.copy(accessibility = it.accessibility.copy(overlayVisible = intent.enabled)) }
+                }
             }
             is QuickCodeIntent.RefreshPhoneScreenTree -> scope.launch {
                 QuickCodeAccessibilityService.instance?.refreshTreeInternal()
@@ -279,6 +296,7 @@ internal class QuickCodeGateway(
             }
             is QuickCodeIntent.DeleteWorkspaceFile -> {
                 studioEngine.deleteEntry(intent.relPath)
+                _snapshot.update { it.copy(fileStatus = "Deleted ${intent.relPath}") }
                 refreshFiles(_snapshot.value.currentDir)
             }
             is QuickCodeIntent.GitRefresh -> scope.launch {
@@ -420,6 +438,7 @@ internal class QuickCodeGateway(
             status = status,
             elapsedMs = elapsedMs,
             detail = detail,
+            timestamp = nowHhMm(),
         )
         _snapshot.update { it.copy(workedCards = (listOf(card) + it.workedCards).take(25)) }
     }
@@ -587,9 +606,11 @@ internal class QuickCodeGateway(
 
                 _snapshot.update { cur ->
                     val agyInstalled = catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
+                    val mergedChat = syncTasksIntoChat(cur.chatMessages, tasks)
                     cur.copy(
                         catalog = catalog.ifEmpty { cur.catalog },
                         tasks = tasks,
+                        chatMessages = mergedChat,
                         agyHub = cur.agyHub.copy(installed = cur.agyHub.installed || agyInstalled),
                     )
                 }
@@ -820,10 +841,45 @@ internal class QuickCodeGateway(
                     _snapshot.update { it.copy(voicePhase = phase, voiceStatusText = detail) }
                 },
                 onUserTranscript = { text, _ ->
-                    _snapshot.update { it.copy(userTranscript = text) }
+                    _snapshot.update { cur ->
+                        val clean = text.trim()
+                        val updated = if (clean.isNotEmpty() && cur.chatMessages.lastOrNull()?.let { it.role == ChatRole.USER && it.status == "voice" && it.text == clean } != true) {
+                            (cur.chatMessages + ChatMessageUi(
+                                id = "m-${msgSeq.incrementAndGet()}",
+                                role = ChatRole.USER,
+                                senderLabel = "You (Voice)",
+                                text = clean,
+                                timestamp = nowHhMm(),
+                                status = "voice",
+                            )).takeLast(60)
+                        } else {
+                            cur.chatMessages
+                        }
+                        cur.copy(userTranscript = text, chatMessages = updated)
+                    }
                 },
                 onAgentTranscript = { text ->
-                    _snapshot.update { it.copy(agentTranscript = text) }
+                    _snapshot.update { cur ->
+                        val clean = text.trim()
+                        val last = cur.chatMessages.lastOrNull()
+                        val updated = if (clean.isNotEmpty()) {
+                            if (last != null && last.role == ChatRole.ASSISTANT && last.senderLabel == "Gemini Live Voice" && last.status == "voice") {
+                                cur.chatMessages.dropLast(1) + last.copy(text = clean, timestamp = nowHhMm())
+                            } else {
+                                (cur.chatMessages + ChatMessageUi(
+                                    id = "m-${msgSeq.incrementAndGet()}",
+                                    role = ChatRole.ASSISTANT,
+                                    senderLabel = "Gemini Live Voice",
+                                    text = clean,
+                                    timestamp = nowHhMm(),
+                                    status = "voice",
+                                )).takeLast(60)
+                            }
+                        } else {
+                            cur.chatMessages
+                        }
+                        cur.copy(agentTranscript = text, chatMessages = updated)
+                    }
                 },
                 onError = { err ->
                     _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE, voiceStatusText = err) }
@@ -832,15 +888,99 @@ internal class QuickCodeGateway(
         )
     }
 
-    private fun sendPrompt(prompt: String) {
+    private fun syncTasksIntoChat(existing: List<ChatMessageUi>, tasks: List<DelegatedTaskUi>): List<ChatMessageUi> {
+        if (tasks.isEmpty()) return existing
+        val taskById = tasks.associateBy { it.id }
+        val updated = existing.map { msg ->
+            val task = msg.linkedTaskId?.let { taskById[it] } ?: return@map msg
+            val nextText = when {
+                task.output.isNotBlank() -> task.output.trim()
+                task.status == "running" -> "Working on task (${task.agent.id})…"
+                task.status == "stopped" -> "Task stopped."
+                task.error.isNotBlank() -> "Task ended with an error."
+                else -> msg.text
+            }
+            msg.copy(
+                text = nextText,
+                status = task.status,
+                error = task.error,
+            )
+        }.toMutableList()
+
+        // Ensure tasks triggered from MCP/Agents tab also appear in chat timeline
+        val linkedIds = updated.mapNotNull { it.linkedTaskId }.toSet()
+        for (task in tasks.asReversed()) {
+            if (task.id !in linkedIds) {
+                updated.add(
+                    ChatMessageUi(
+                        id = "tu-${task.id}",
+                        role = ChatRole.USER,
+                        senderLabel = "You",
+                        text = task.prompt,
+                        timestamp = nowHhMm(),
+                        status = "delegated",
+                    ),
+                )
+                updated.add(
+                    ChatMessageUi(
+                        id = "ta-${task.id}",
+                        role = ChatRole.ASSISTANT,
+                        senderLabel = task.agent.title,
+                        text = task.output.ifBlank { if (task.status == "running") "Working on task (${task.agent.id})…" else "" },
+                        timestamp = nowHhMm(),
+                        status = task.status,
+                        error = task.error,
+                        linkedTaskId = task.id,
+                    ),
+                )
+            }
+        }
+        return updated.takeLast(80)
+    }
+
+    private fun sendPrompt(prompt: String, agentOverride: AgentKind? = null) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
-        if (voice.isRunning && _snapshot.value.selectedAgent == AgentKind.ANTIGRAVITY) {
+        if (agentOverride == null && voice.isRunning && _snapshot.value.selectedAgent == AgentKind.ANTIGRAVITY) {
             voice.sendTypedTurn(clean)
-            _snapshot.update { it.copy(userTranscript = clean) }
+            _snapshot.update { cur ->
+                cur.copy(
+                    userTranscript = clean,
+                    chatMessages = (cur.chatMessages + ChatMessageUi(
+                        id = "m-${msgSeq.incrementAndGet()}",
+                        role = ChatRole.USER,
+                        senderLabel = "You",
+                        text = clean,
+                        timestamp = nowHhMm(),
+                        status = "voice",
+                    )).takeLast(80),
+                )
+            }
             return
         }
-        val target = _snapshot.value.selectedAgent
+        val target = agentOverride ?: _snapshot.value.selectedAgent
+        val ts = nowHhMm()
+        val pendingMsgId = "m-${msgSeq.incrementAndGet()}"
+        _snapshot.update { cur ->
+            val userMsg = ChatMessageUi(
+                id = "m-${msgSeq.incrementAndGet()}",
+                role = ChatRole.USER,
+                senderLabel = "You",
+                text = clean,
+                timestamp = ts,
+                status = "sent",
+            )
+            val agentMsg = ChatMessageUi(
+                id = pendingMsgId,
+                role = ChatRole.ASSISTANT,
+                senderLabel = target.title,
+                text = "Dispatching via /mcp to ${target.id}…",
+                timestamp = ts,
+                status = "running",
+            )
+            cur.copy(chatMessages = (cur.chatMessages + userMsg + agentMsg).takeLast(80))
+        }
+
         val t0 = System.currentTimeMillis()
         val rpc = JSONObject()
             .put("jsonrpc", "2.0")
@@ -861,10 +1001,42 @@ internal class QuickCodeGateway(
             .toString()
         runCatching {
             val raw = postDaemon("/mcp", rpc)
+            val parsedTaskId = runCatching {
+                val root = JSONObject(raw)
+                val rpcErr = root.optJSONObject("error")?.optString("message").orEmpty()
+                if (rpcErr.isNotBlank()) error(rpcErr)
+                val contentArr = root.optJSONObject("result")?.optJSONArray("content")
+                val txt = contentArr?.optJSONObject(0)?.optString("text").orEmpty()
+                JSONObject(txt).optString("id", "")
+            }.getOrDefault("")
+
+            _snapshot.update { cur ->
+                cur.copy(
+                    chatMessages = cur.chatMessages.map { m ->
+                        if (m.id == pendingMsgId) {
+                            m.copy(
+                                linkedTaskId = parsedTaskId.ifBlank { null },
+                                text = "Running ${target.id} (${parsedTaskId.ifBlank { "queued" }})…",
+                                status = "running",
+                            )
+                        } else {
+                            m
+                        }
+                    },
+                )
+            }
             recordWorked("Delegate -> ${target.id}", "agent_delegate", "Queued", System.currentTimeMillis() - t0, raw)
             refreshDaemonState(probeVersions = false)
         }.onFailure { err ->
-            recordWorked("Delegate -> ${target.id}", "agent_delegate", "Failed", System.currentTimeMillis() - t0, err.message ?: "MCP delegation failed")
+            val errMsg = err.message ?: "MCP delegation failed"
+            _snapshot.update { cur ->
+                cur.copy(
+                    chatMessages = cur.chatMessages.map { m ->
+                        if (m.id == pendingMsgId) m.copy(text = "Delegation failed", status = "failed", error = errMsg) else m
+                    },
+                )
+            }
+            recordWorked("Delegate -> ${target.id}", "agent_delegate", "Failed", System.currentTimeMillis() - t0, errMsg)
         }
     }
 

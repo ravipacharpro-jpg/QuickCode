@@ -1,5 +1,8 @@
 package dev.quickcode.mobile.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,28 +20,41 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.PanTool
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,6 +64,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,418 +75,667 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AudioOutputRoute
 import dev.quickcode.mobile.domain.BootstrapPhase
-import dev.quickcode.mobile.domain.DelegatedTaskUi
+import dev.quickcode.mobile.domain.ChatMessageUi
+import dev.quickcode.mobile.domain.ChatRole
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.VoicePhase
 import dev.quickcode.mobile.domain.WorkedToolCard
 import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
+import dev.quickcode.mobile.ui.theme.QuickCodeSpace
 
 @Composable
 internal fun HubScreen(
     state: QuickCodeSnapshot,
     dispatch: (QuickCodeIntent) -> Unit,
 ) {
-    var promptText by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
     var oauthCodeInput by remember { mutableStateOf("") }
-    val runtimeReady = state.runtime.phase == BootstrapPhase.READY
-    val inCall = state.voicePhase != VoicePhase.IDLE
+    var promptText by remember { mutableStateOf("") }
+
     val hub = state.agyHub
     val agyCat = state.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }
+    val selectedCat = state.catalog.firstOrNull { it.kind == state.selectedAgent }
     val agyInstalled = hub.installed || agyCat?.installed == true
+    val runtimeReady = state.runtime.phase == BootstrapPhase.READY
+    val inCall = state.voicePhase != VoicePhase.IDLE
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        // 1. Voice-First Obsidian Hero Console + Live Status Strip
-        item {
-            Surface(
-                color = QuickCodeColors.SurfaceCard,
-                border = if (inCall) BorderStroke(1.dp, QuickCodeColors.Accent) else QuickCodeCardDefaults.GlowBorder,
-                shape = QuickCodeCardDefaults.Shape,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+    LaunchedEffect(state.chatMessages.size) {
+        if (state.chatMessages.isNotEmpty()) {
+            val targetIdx = (1 + state.workedCards.size + state.chatMessages.size - 1).coerceAtLeast(0)
+            runCatching { listState.animateScrollToItem(targetIdx) }
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = context.getSystemService(ClipboardManager::class.java) ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = QuickCodeSpace.ScreenV),
+            verticalArrangement = Arrangement.spacedBy(QuickCodeSpace.SectionGap),
+        ) {
+            // 1. Voice & OAuth Control Header Card (Collapsible for unobstructed chat)
+            item(key = "voice_console") {
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    border = if (inCall) BorderStroke(1.dp, QuickCodeColors.Accent) else QuickCodeCardDefaults.GlowBorder,
+                    shape = QuickCodeCardDefaults.Shape,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(QuickCodeSpace.CardPad),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(QuickCodeSpace.RowGap),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Gemini Live Voice",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = QuickCodeColors.InkPrimary,
+                                )
+                                Text(
+                                    text = when {
+                                        !runtimeReady -> state.runtime.message
+                                        !agyInstalled && agyCat?.installing == true -> "Provisioning agy CLI (${agyCat.installStage})…"
+                                        !agyInstalled -> "Syncing agy CLI status…"
+                                        !hub.loggedIn -> "● agy CLI ready • Sign in with Google for Voice"
+                                        inCall -> state.voiceStatusText
+                                        hub.voiceReady -> "Voice.proto ready • 600ms pre-roll + AEC"
+                                        else -> "OAuth active • Tap Call to start /voice/ws"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (inCall || hub.voiceReady) QuickCodeColors.Accent else QuickCodeColors.Cyan,
+                                    maxLines = 1,
+                                )
+                            }
+
+                            if (state.chatMessages.isNotEmpty() || state.workedCards.isNotEmpty()) {
+                                IconButton(
+                                    modifier = Modifier.size(36.dp),
+                                    onClick = { dispatch(QuickCodeIntent.ClearChat) },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteSweep,
+                                        contentDescription = "Clear Chat",
+                                        tint = QuickCodeColors.InkMuted,
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                color = QuickCodeColors.SurfaceElevated,
+                                border = QuickCodeCardDefaults.Border,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.clickable {
+                                    dispatch(QuickCodeIntent.SetVoiceConsoleExpanded(!state.voiceConsoleExpanded))
+                                },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = if (state.voiceConsoleExpanded) "Compact" else "Expand",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = QuickCodeColors.InkPrimary,
+                                    )
+                                    Icon(
+                                        imageVector = if (state.voiceConsoleExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = "Toggle voice console",
+                                        tint = QuickCodeColors.Accent,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(visible = state.voiceConsoleExpanded || inCall) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                // Balanced 2x2 Readiness Grid
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        ReadinessChip("agy CLI", agyInstalled, Modifier.weight(1f))
+                                        ReadinessChip("Google Auth", hub.loggedIn, Modifier.weight(1f))
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        ReadinessChip("Hub :${hub.hubPort}", hub.running, Modifier.weight(1f))
+                                        ReadinessChip("/voice/ws", hub.voiceReady, Modifier.weight(1f))
+                                    }
+                                }
+
+                                VoiceOrb(
+                                    phase = state.voicePhase,
+                                    enabled = runtimeReady && agyInstalled,
+                                    onClick = {
+                                        if (hub.loggedIn) {
+                                            dispatch(QuickCodeIntent.ToggleVoiceCall)
+                                        } else {
+                                            dispatch(QuickCodeIntent.StartGoogleLogin)
+                                        }
+                                    },
+                                )
+
+                                if (runtimeReady && agyInstalled) {
+                                    if (!hub.loggedIn) {
+                                        // Integrated Google Sign-In Hand-Over Panel
+                                        Surface(
+                                            color = QuickCodeColors.SurfaceElevated,
+                                            border = BorderStroke(1.dp, QuickCodeColors.Amber.copy(alpha = 0.45f)),
+                                            shape = QuickCodeCardDefaults.CompactShape,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = QuickCodeColors.Amber, modifier = Modifier.size(18.dp))
+                                                    Text(
+                                                        text = "Hand-Over Needed: Google Sign-In",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = QuickCodeColors.Amber,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "1) Chrome me Google account + screen-lock verify karein.\n" +
+                                                        "2) Redirect URL (http://127.0.0.1...) copy karke yahan Complete karein.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = QuickCodeColors.InkMuted,
+                                                )
+                                                if (hub.loginBusy) {
+                                                    LinearProgressIndicator(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        color = QuickCodeColors.Accent,
+                                                        trackColor = QuickCodeColors.Obsidian,
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Button(
+                                                        modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                                                        enabled = !hub.loginBusy,
+                                                        onClick = { dispatch(QuickCodeIntent.StartGoogleLogin) },
+                                                    ) {
+                                                        Text(if (hub.loginState == "pending") "Restart Sign-In" else "Sign in with Google", maxLines = 1)
+                                                    }
+                                                    if (hub.loginUrl.isNotBlank()) {
+                                                        OutlinedButton(
+                                                            modifier = Modifier.height(QuickCodeSpace.CompactControlH),
+                                                            onClick = { dispatch(QuickCodeIntent.ReopenGoogleLoginUrl) },
+                                                        ) {
+                                                            Text("Chrome", maxLines = 1)
+                                                        }
+                                                    }
+                                                }
+                                                if (hub.clipboardRedirectHint.isNotBlank()) {
+                                                    Button(
+                                                        modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.CompactControlH),
+                                                        onClick = { dispatch(QuickCodeIntent.PasteClipboardLogin) },
+                                                        colors = ButtonDefaults.buttonColors(
+                                                            containerColor = QuickCodeColors.Cyan,
+                                                            contentColor = QuickCodeColors.Void,
+                                                        ),
+                                                    ) {
+                                                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Text(" Paste Redirect & Complete", fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                                if (hub.loginState == "pending" || hub.loginUrl.isNotBlank()) {
+                                                    OutlinedTextField(
+                                                        value = oauthCodeInput,
+                                                        onValueChange = { oauthCodeInput = it },
+                                                        label = { Text("Redirect URL or auth code") },
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        singleLine = true,
+                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Button(
+                                                            modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                                                            enabled = oauthCodeInput.isNotBlank() && !hub.loginBusy,
+                                                            onClick = {
+                                                                dispatch(QuickCodeIntent.SubmitGoogleAuthInput(oauthCodeInput))
+                                                                oauthCodeInput = ""
+                                                            },
+                                                        ) {
+                                                            Text("Complete Login", maxLines = 1)
+                                                        }
+                                                        OutlinedButton(
+                                                            modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                                                            enabled = !hub.loginBusy,
+                                                            onClick = { dispatch(QuickCodeIntent.PasteClipboardLogin) },
+                                                        ) {
+                                                            Text("Paste Clipboard", maxLines = 1)
+                                                        }
+                                                    }
+                                                }
+                                                if (hub.loginError.isNotBlank()) {
+                                                    Text(text = hub.loginError, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Coral)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Button(
+                                                modifier = Modifier.weight(1f).height(QuickCodeSpace.ControlH),
+                                                onClick = { dispatch(QuickCodeIntent.ToggleVoiceCall) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (inCall) QuickCodeColors.Coral else QuickCodeColors.Accent,
+                                                    contentColor = QuickCodeColors.Void,
+                                                ),
+                                            ) {
+                                                Icon(if (inCall) Icons.Rounded.CallEnd else Icons.Rounded.Call, contentDescription = null)
+                                                Text(if (inCall) " End Call" else " Start Live Call", fontWeight = FontWeight.Bold)
+                                            }
+                                            if (inCall) {
+                                                OutlinedButton(
+                                                    modifier = Modifier.height(QuickCodeSpace.ControlH),
+                                                    onClick = { dispatch(QuickCodeIntent.BargeInVoice) },
+                                                ) {
+                                                    Icon(Icons.Rounded.PanTool, contentDescription = "Barge-in", modifier = Modifier.size(16.dp))
+                                                    Text(" Barge-In")
+                                                }
+                                                IconButton(onClick = { dispatch(QuickCodeIntent.ToggleVoiceMute) }) {
+                                                    Icon(
+                                                        imageVector = if (state.voiceMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                                        contentDescription = "Mute",
+                                                        tint = if (state.voiceMuted) QuickCodeColors.Coral else QuickCodeColors.Accent,
+                                                    )
+                                                }
+                                            } else {
+                                                OutlinedButton(
+                                                    modifier = Modifier.height(QuickCodeSpace.ControlH),
+                                                    onClick = { dispatch(QuickCodeIntent.LogoutGoogle) },
+                                                ) {
+                                                    Text("Logout")
+                                                }
+                                            }
+                                        }
+                                        if (inCall) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                AudioOutputRoute.entries.forEach { route ->
+                                                    FilterChip(
+                                                        selected = state.audioRoute == route,
+                                                        onClick = { dispatch(QuickCodeIntent.SelectAudioRoute(route)) },
+                                                        label = { Text(route.label, maxLines = 1) },
+                                                        colors = FilterChipDefaults.filterChipColors(
+                                                            selectedContainerColor = QuickCodeColors.AccentDim,
+                                                            selectedLabelColor = QuickCodeColors.Accent,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Empty Welcome State + Starter Prompts (no awkward black void)
+            if (state.chatMessages.isEmpty() && state.workedCards.isEmpty()) {
+                item(key = "chat_empty") {
+                    Surface(
+                        color = QuickCodeColors.SurfaceCard,
+                        border = QuickCodeCardDefaults.Border,
+                        shape = QuickCodeCardDefaults.Shape,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(QuickCodeSpace.CardPad),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Text(
-                                text = "Gemini Live Voice",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "QuickCode Universal Chat",
+                                style = MaterialTheme.typography.titleSmall,
                                 color = QuickCodeColors.InkPrimary,
                             )
                             Text(
-                                text = "Voice.proto • 600ms pre-roll • AEC + NS • <20ms barge-in",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = QuickCodeColors.Cyan,
+                                text = "Ask ${state.selectedAgent.title} via /mcp, control your phone & CDP browser, or switch agents from the composer bar below.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = QuickCodeColors.InkMuted,
                             )
-                        }
-                    }
-
-                    // Live 2x2 readiness grid from single source of truth
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ReadinessChip("agy CLI", agyInstalled, Modifier.weight(1f))
-                            ReadinessChip("Google Auth", hub.loggedIn, Modifier.weight(1f))
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ReadinessChip("Hub :${hub.hubPort}", hub.running, Modifier.weight(1f))
-                            ReadinessChip("/voice/ws", hub.voiceReady, Modifier.weight(1f))
-                        }
-                    }
-
-                    VoiceOrb(
-                        phase = state.voicePhase,
-                        enabled = runtimeReady && agyInstalled && hub.loggedIn,
-                        onClick = { dispatch(QuickCodeIntent.ToggleVoiceCall) },
-                    )
-
-                    Text(
-                        text = when {
-                            !runtimeReady -> state.runtime.message
-                            !agyInstalled && agyCat?.installing == true -> "Provisioning agy CLI (${agyCat.installStage})…"
-                            !agyInstalled -> "Waiting for agy CLI setup"
-                            !hub.loggedIn -> "User hand-over needed: Sign in with Google below"
-                            inCall -> state.voiceStatusText
-                            hub.voiceReady -> "Live Voice Ready — tap orb or Start Call"
-                            hub.running -> "agy --hub warming /voice/health (${hub.voiceState})"
-                            else -> "OAuth active — tap Start Call or Start Hub"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (inCall || hub.voiceReady) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
-                    )
-
-                    if (agyInstalled && hub.loggedIn) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Button(
-                                onClick = { dispatch(QuickCodeIntent.ToggleVoiceCall) },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (inCall) QuickCodeColors.Coral else QuickCodeColors.Accent,
-                                    contentColor = QuickCodeColors.Void,
-                                ),
-                            ) {
-                                Icon(if (inCall) Icons.Rounded.CallEnd else Icons.Rounded.Call, contentDescription = null)
-                                Text(if (inCall) " End Call" else " Start Call", fontWeight = FontWeight.Bold)
-                            }
-
-                            if (inCall) {
-                                OutlinedButton(onClick = { dispatch(QuickCodeIntent.BargeInVoice) }) {
-                                    Icon(Icons.Rounded.PanTool, contentDescription = "Barge-in")
-                                    Text(" Barge-In")
-                                }
-                                IconButton(onClick = { dispatch(QuickCodeIntent.ToggleVoiceMute) }) {
-                                    Icon(
-                                        imageVector = if (state.voiceMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-                                        contentDescription = "Mute",
-                                        tint = if (state.voiceMuted) QuickCodeColors.Coral else QuickCodeColors.Accent,
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            AudioOutputRoute.entries.forEach { route ->
-                                FilterChip(
-                                    selected = state.audioRoute == route,
-                                    onClick = { dispatch(QuickCodeIntent.SelectAudioRoute(route)) },
-                                    label = { Text(route.label) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = QuickCodeColors.AccentDim,
-                                        selectedLabelColor = QuickCodeColors.Accent,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-
-                    if (state.userTranscript.isNotBlank() || state.agentTranscript.isNotBlank()) {
-                        Surface(
-                            color = QuickCodeColors.SurfaceElevated,
-                            border = QuickCodeCardDefaults.Border,
-                            shape = QuickCodeCardDefaults.CompactShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                if (state.userTranscript.isNotBlank()) {
-                                    Text("You: ${state.userTranscript}", style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Cyan)
-                                }
-                                if (state.agentTranscript.isNotBlank()) {
-                                    Text("Gemini: ${state.agentTranscript}", style = MaterialTheme.typography.bodyMedium, color = QuickCodeColors.InkPrimary)
+                                listOf(
+                                    "Check CLI tools in /root/.local/bin",
+                                    "List files in workspace",
+                                    "Summarize git status",
+                                    "Reply with OK if ready",
+                                ).forEach { sample ->
+                                    AssistChip(
+                                        enabled = runtimeReady,
+                                        onClick = { dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt(sample)) },
+                                        label = { Text(sample, style = MaterialTheme.typography.labelSmall) },
+                                    )
                                 }
                             }
                         }
                     }
                 }
+            }
+
+            // 3. Inline Collapsible "Worked" Tool Cards (AntiGem-style sleek trace strip)
+            if (state.workedCards.isNotEmpty()) {
+                items(state.workedCards.take(4), key = { it.id }) { card ->
+                    WorkedCardRow(
+                        card = card,
+                        onToggle = { dispatch(QuickCodeIntent.ToggleWorkedCard(card.id)) },
+                        onCopy = { copyToClipboard(card.toolName, card.detail) },
+                    )
+                }
+            }
+
+            // 4. Real Conversation Chat Bubbles Timeline
+            items(state.chatMessages, key = { it.id }) { msg ->
+                ChatBubbleItem(
+                    message = msg,
+                    onCopy = { copyToClipboard("QuickCode Message", listOf(msg.text, msg.error).filter { it.isNotBlank() }.joinToString("\n")) },
+                    onStop = {
+                        msg.linkedTaskId?.let { dispatch(QuickCodeIntent.StopTask(it)) }
+                    },
+                )
             }
         }
 
-        // 2. Google OAuth + User Hand-Over Card (when runtime ready)
-        if (runtimeReady) {
-            item {
-                Surface(
-                    color = QuickCodeColors.SurfaceCard,
-                    border = if (!hub.loggedIn) BorderStroke(1.dp, QuickCodeColors.Amber.copy(alpha = 0.6f)) else QuickCodeCardDefaults.Border,
-                    shape = QuickCodeCardDefaults.Shape,
+        // 5. Persistent Docked Bottom Chat Composer Bar (always reachable)
+        Surface(
+            color = QuickCodeColors.Obsidian,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                HorizontalDivider(color = QuickCodeColors.SurfaceBorder, thickness = 1.dp)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        when {
-                            !agyInstalled -> {
+                    AgentKind.entries.forEach { agent ->
+                        val cat = state.catalog.firstOrNull { it.kind == agent }
+                        val isInstalled = cat?.installed == true
+                        val selected = state.selectedAgent == agent
+                        FilterChip(
+                            selected = selected,
+                            onClick = { dispatch(QuickCodeIntent.SelectAgent(agent)) },
+                            label = {
                                 Text(
-                                    text = if (agyCat?.installing == true) {
-                                        "Provisioning Antigravity CLI (agy): ${agyCat.installStage}"
-                                    } else {
-                                        "Antigravity CLI (agy) required for Google-OAuth Voice Hub."
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    text = (if (isInstalled) "● " else "○ ") + agent.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
                                 )
-                                if (agyCat?.installing != true) {
-                                    Button(onClick = { dispatch(QuickCodeIntent.StartAgyInstall) }) {
-                                        Text("Install agy CLI")
-                                    }
-                                } else {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = QuickCodeColors.Accent)
-                                }
-                            }
-
-                            !hub.loggedIn -> {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(Icons.Rounded.LockOpen, contentDescription = null, tint = QuickCodeColors.Amber)
-                                    Text(
-                                        text = "Hand-Over Needed: Google Sign-In",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = QuickCodeColors.Amber,
-                                    )
-                                }
-                                Text(
-                                    text = "1) Chrome me apna Google account & screen-lock/fingerprint verify karein.\n" +
-                                        "2) Redirect hone par browser URL bar (http://127.0.0.1...) ya auth code copy karein.\n" +
-                                        "3) Yahan Paste karke Complete dabayein.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = QuickCodeColors.InkMuted,
-                                )
-
-                                if (hub.loginBusy) {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = QuickCodeColors.Amber)
-                                }
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        enabled = !hub.loginBusy,
-                                        onClick = { dispatch(QuickCodeIntent.StartGoogleLogin) },
-                                    ) {
-                                        Text(if (hub.loginState == "pending") "Restart Sign-In" else "Sign in with Google")
-                                    }
-                                    if (hub.loginUrl.isNotBlank()) {
-                                        OutlinedButton(onClick = { dispatch(QuickCodeIntent.ReopenGoogleLoginUrl) }) {
-                                            Text("Open Chrome")
-                                        }
-                                    }
-                                }
-
-                                if (hub.clipboardRedirectHint.isNotBlank()) {
-                                    Button(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        onClick = { dispatch(QuickCodeIntent.PasteClipboardLogin) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = QuickCodeColors.Cyan,
-                                            contentColor = QuickCodeColors.Void,
-                                        ),
-                                    ) {
-                                        Icon(Icons.Rounded.ContentPaste, contentDescription = null)
-                                        Text(" Paste Detected Redirect & Complete", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-
-                                if (hub.loginState == "pending" || hub.loginUrl.isNotBlank()) {
-                                    OutlinedTextField(
-                                        value = oauthCodeInput,
-                                        onValueChange = { oauthCodeInput = it },
-                                        label = { Text("Paste http://127.0.0.1 redirect URL or code") },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        singleLine = true,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Button(
-                                            enabled = oauthCodeInput.isNotBlank() && !hub.loginBusy,
-                                            onClick = {
-                                                dispatch(QuickCodeIntent.SubmitGoogleAuthInput(oauthCodeInput))
-                                                oauthCodeInput = ""
-                                            },
-                                        ) {
-                                            Text("Complete Login")
-                                        }
-                                        OutlinedButton(
-                                            enabled = !hub.loginBusy,
-                                            onClick = { dispatch(QuickCodeIntent.PasteClipboardLogin) },
-                                        ) {
-                                            Text("Paste Clipboard")
-                                        }
-                                    }
-                                }
-
-                                if (hub.loginError.isNotBlank()) {
-                                    Text(text = hub.loginError, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Coral)
-                                }
-                            }
-
-                            else -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "Google OAuth Active ${hub.email}".trim(),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = QuickCodeColors.Accent,
-                                        )
-                                        Text(
-                                            text = "agy --hub :${hub.hubPort} • voice=${hub.voiceState} • csrf=${if (hub.csrfToken.isNotBlank()) "ok" else "pending"}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = QuickCodeColors.InkMuted,
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                dispatch(if (hub.running) QuickCodeIntent.StopAgyHub else QuickCodeIntent.StartAgyHub)
-                                            },
-                                        ) {
-                                            Text(if (hub.running) "Stop Hub" else "Start Hub")
-                                        }
-                                        OutlinedButton(onClick = { dispatch(QuickCodeIntent.LogoutGoogle) }) {
-                                            Text("Logout")
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = QuickCodeColors.AccentDim,
+                                selectedLabelColor = QuickCodeColors.Accent,
+                            ),
+                        )
                     }
                 }
-            }
 
-            // 3. Universal MCP Agent Delegation Bar
-            item {
-                Surface(
-                    color = QuickCodeColors.SurfaceCard,
-                    border = QuickCodeCardDefaults.Border,
-                    shape = QuickCodeCardDefaults.Shape,
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                if (runtimeReady && selectedCat?.installed == false && !selectedCat.installing) {
+                    Surface(
+                        color = QuickCodeColors.SurfaceElevated,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = QuickCodeSpace.ScreenH)
+                            .padding(bottom = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { dispatch(QuickCodeIntent.InstallAgent(state.selectedAgent)) },
                     ) {
                         Text(
-                            text = "Delegate via Universal MCP (/mcp)",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = QuickCodeColors.InkPrimary,
+                            text = "${state.selectedAgent.title} not installed yet • Tap here to Install",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = QuickCodeColors.Amber,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = QuickCodeSpace.ScreenH, end = QuickCodeSpace.ScreenH, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = promptText,
+                        onValueChange = { promptText = it },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(22.dp),
+                        placeholder = { Text("Message ${state.selectedAgent.title}…", maxLines = 1) },
+                        maxLines = 3,
+                    )
+
+                    Surface(
+                        color = if (inCall) QuickCodeColors.Coral else QuickCodeColors.SurfaceElevated,
+                        border = QuickCodeCardDefaults.Border,
+                        shape = CircleShape,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        IconButton(
+                            enabled = runtimeReady && agyInstalled,
+                            onClick = {
+                                if (hub.loggedIn) dispatch(QuickCodeIntent.ToggleVoiceCall)
+                                else dispatch(QuickCodeIntent.SetVoiceConsoleExpanded(true))
+                            },
                         ) {
-                            AgentKind.entries.forEach { agent ->
-                                FilterChip(
-                                    selected = state.selectedAgent == agent,
-                                    onClick = { dispatch(QuickCodeIntent.SelectAgent(agent)) },
-                                    label = { Text(agent.title) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = QuickCodeColors.AccentDim,
-                                        selectedLabelColor = QuickCodeColors.Accent,
-                                    ),
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedTextField(
-                                value = promptText,
-                                onValueChange = { promptText = it },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                placeholder = { Text("Send task to ${state.selectedAgent.id}…") },
-                                singleLine = true,
+                            Icon(
+                                imageVector = if (inCall) Icons.Rounded.CallEnd else Icons.Rounded.Mic,
+                                contentDescription = "Voice Call",
+                                tint = if (inCall) QuickCodeColors.Void else QuickCodeColors.Cyan,
+                                modifier = Modifier.size(20.dp),
                             )
-                            Surface(
-                                color = if (promptText.isNotBlank()) QuickCodeColors.Accent else QuickCodeColors.SurfaceElevated,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                IconButton(
-                                    enabled = promptText.isNotBlank(),
-                                    onClick = {
-                                        dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt(promptText))
-                                        promptText = ""
-                                    },
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.Send,
-                                        contentDescription = "Send",
-                                        tint = if (promptText.isNotBlank()) QuickCodeColors.Void else QuickCodeColors.InkMuted,
-                                    )
-                                }
-                            }
+                        }
+                    }
+
+                    Surface(
+                        color = if (promptText.isNotBlank() && runtimeReady) QuickCodeColors.Accent else QuickCodeColors.SurfaceElevated,
+                        shape = CircleShape,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        IconButton(
+                            enabled = promptText.isNotBlank() && runtimeReady,
+                            onClick = {
+                                dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt(promptText))
+                                promptText = ""
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Send,
+                                contentDescription = "Send",
+                                tint = if (promptText.isNotBlank() && runtimeReady) QuickCodeColors.Void else QuickCodeColors.InkMuted,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        // 4. Collapsible "Worked" Tool Summary Cards
-        items(state.workedCards, key = { it.id }) { card ->
-            WorkedCardRow(
-                card = card,
-                onToggle = { dispatch(QuickCodeIntent.ToggleWorkedCard(card.id)) },
-            )
-        }
+@Composable
+private fun ChatBubbleItem(
+    message: ChatMessageUi,
+    onCopy: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val isUser = message.role == ChatRole.USER
+    val bubbleShape = if (isUser) {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)
+    } else {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 4.dp)
+    }
 
-        // 5. Live Delegated Tasks Feed
-        items(state.tasks, key = { it.id }) { task ->
-            TaskCard(task = task, onStop = { dispatch(QuickCodeIntent.StopTask(task.id)) })
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+    ) {
+        Surface(
+            color = if (isUser) QuickCodeColors.AccentDim else QuickCodeColors.SurfaceCard,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isUser) QuickCodeColors.Accent.copy(alpha = 0.4f) else QuickCodeColors.SurfaceBorder,
+            ),
+            shape = bubbleShape,
+            modifier = if (isUser) Modifier.widthIn(min = 120.dp, max = 300.dp) else Modifier.fillMaxWidth(0.95f),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = message.senderLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isUser) QuickCodeColors.Accent else QuickCodeColors.Cyan,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                        if (message.status.isNotBlank() && !isUser) {
+                            val stColor = when (message.status) {
+                                "completed", "voice" -> QuickCodeColors.Accent
+                                "failed", "stopped" -> QuickCodeColors.Coral
+                                else -> QuickCodeColors.Amber
+                            }
+                            Text(
+                                text = "• ${message.status.uppercase()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = stColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (message.timestamp.isNotBlank()) {
+                            Text(
+                                text = message.timestamp,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = QuickCodeColors.InkMuted,
+                            )
+                        }
+                        if (!isUser && (message.text.isNotBlank() || message.error.isNotBlank())) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy reply",
+                                tint = QuickCodeColors.InkMuted,
+                                modifier = Modifier.size(14.dp).clickable(onClick = onCopy),
+                            )
+                        }
+                    }
+                }
+
+                if (message.text.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = QuickCodeColors.InkPrimary,
+                        )
+                    }
+                }
+
+                if (message.error.isNotBlank()) {
+                    Surface(
+                        color = Color(0xFF28121B),
+                        border = BorderStroke(1.dp, QuickCodeColors.Coral.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = message.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = QuickCodeColors.Coral,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+
+                if (message.status == "running" && message.linkedTaskId != null) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        OutlinedButton(
+                            modifier = Modifier.height(34.dp),
+                            onClick = onStop,
+                        ) {
+                            Text("Stop", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -494,28 +760,92 @@ private fun ReadinessChip(label: String, ok: Boolean, modifier: Modifier = Modif
 }
 
 @Composable
-private fun WorkedCardRow(card: WorkedToolCard, onToggle: () -> Unit) {
+private fun WorkedCardRow(
+    card: WorkedToolCard,
+    onToggle: () -> Unit,
+    onCopy: () -> Unit,
+) {
+    val failed = card.status.equals("Failed", ignoreCase = true) ||
+        card.status.equals("Error", ignoreCase = true) ||
+        card.status.equals("Blocked", ignoreCase = true)
     Surface(
-        color = QuickCodeColors.SurfaceCard,
+        color = QuickCodeColors.Obsidian,
         border = QuickCodeCardDefaults.Border,
         shape = QuickCodeCardDefaults.CompactShape,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Worked ${card.elapsedMs}ms • ${card.toolName}", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.Accent)
-                Text("${card.status} ${if (card.expanded) "▲" else "▼"}", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted)
+                Icon(
+                    imageVector = if (failed) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                    contentDescription = card.status,
+                    tint = if (failed) QuickCodeColors.Coral else QuickCodeColors.Accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Worked ${card.elapsedMs}ms • ${card.toolName}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = QuickCodeColors.InkPrimary,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = card.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = QuickCodeColors.InkMuted,
+                        maxLines = 1,
+                    )
+                }
+                if (card.timestamp.isNotBlank()) {
+                    Text(
+                        text = card.timestamp,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = QuickCodeColors.InkMuted,
+                    )
+                }
+                Text(
+                    text = card.status,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (failed) QuickCodeColors.Coral else QuickCodeColors.Cyan,
+                )
+                Icon(
+                    imageVector = if (card.expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                    contentDescription = "Expand",
+                    tint = QuickCodeColors.InkMuted,
+                    modifier = Modifier.size(18.dp),
+                )
             }
-            Text(card.title, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkPrimary)
             if (card.expanded && card.detail.isNotBlank()) {
-                Text(card.detail.take(800), style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted)
+                Surface(
+                    color = QuickCodeColors.SurfaceElevated,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy detail",
+                                tint = QuickCodeColors.InkMuted,
+                                modifier = Modifier.size(14.dp).clickable(onClick = onCopy),
+                            )
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = card.detail.take(1200),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = QuickCodeColors.InkPrimary,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -526,8 +856,8 @@ private fun VoiceOrb(phase: VoicePhase, enabled: Boolean, onClick: () -> Unit) {
     val active = phase != VoicePhase.IDLE
     val infinite = rememberInfiniteTransition(label = "orb")
     val pulse by infinite.animateFloat(
-        initialValue = 0.95f,
-        targetValue = 1.07f,
+        initialValue = 0.96f,
+        targetValue = 1.06f,
         animationSpec = infiniteRepeatable(tween(950), RepeatMode.Reverse),
         label = "pulse",
     )
@@ -548,7 +878,7 @@ private fun VoiceOrb(phase: VoicePhase, enabled: Boolean, onClick: () -> Unit) {
 
     Box(
         modifier = Modifier
-            .size(124.dp)
+            .size(96.dp)
             .scale(if (active) pulse else 1f)
             .clip(CircleShape)
             .border(2.dp, ringColor.copy(alpha = 0.7f), CircleShape)
@@ -560,48 +890,7 @@ private fun VoiceOrb(phase: VoicePhase, enabled: Boolean, onClick: () -> Unit) {
             imageVector = if (active) Icons.Rounded.Mic else Icons.Rounded.Call,
             contentDescription = phase.name,
             tint = if (enabled) QuickCodeColors.InkPrimary else QuickCodeColors.InkMuted,
-            modifier = Modifier.size(42.dp),
+            modifier = Modifier.size(34.dp),
         )
-    }
-}
-
-@Composable
-private fun TaskCard(task: DelegatedTaskUi, onStop: () -> Unit) {
-    Surface(
-        color = QuickCodeColors.SurfaceCard,
-        border = QuickCodeCardDefaults.Border,
-        shape = QuickCodeCardDefaults.CompactShape,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("${task.agent.title} • ${task.id}", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.Cyan)
-                Text(
-                    text = task.status.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = when (task.status) {
-                        "completed" -> QuickCodeColors.Accent
-                        "failed", "stopped" -> QuickCodeColors.Coral
-                        else -> QuickCodeColors.Amber
-                    },
-                )
-            }
-            Text(task.prompt, style = MaterialTheme.typography.bodyMedium, color = QuickCodeColors.InkPrimary)
-            if (task.output.isNotBlank()) {
-                Text(task.output.takeLast(600), style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted)
-            }
-            if (task.error.isNotBlank()) {
-                Text(task.error, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.Coral)
-            }
-            if (task.status == "running") {
-                OutlinedButton(onClick = onStop) { Text("Stop Task") }
-            }
-        }
     }
 }

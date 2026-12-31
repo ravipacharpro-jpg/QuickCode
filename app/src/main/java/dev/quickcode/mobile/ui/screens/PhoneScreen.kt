@@ -152,13 +152,22 @@ internal fun PhoneScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Floating Overlay Orb & Sheet (over any app)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = QuickCodeColors.InkPrimary,
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Floating Overlay Orb & Sheet (over any app)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = QuickCodeColors.InkPrimary,
+                            )
+                            if (!state.accessibility.connected) {
+                                Text(
+                                    text = "Enable Accessibility above first to allow overlay window",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = QuickCodeColors.InkMuted,
+                                )
+                            }
+                        }
                         Switch(
-                            checked = state.accessibility.overlayVisible,
+                            checked = state.accessibility.connected && state.accessibility.overlayVisible,
                             onCheckedChange = { dispatch(QuickCodeIntent.SetOverlayOrbEnabled(it)) },
                         )
                     }

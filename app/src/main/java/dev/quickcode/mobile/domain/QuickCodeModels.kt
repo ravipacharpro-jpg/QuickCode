@@ -85,6 +85,19 @@ data class AgentCatalogItem(
     val installLog: String = "",
 )
 
+enum class ChatRole { USER, ASSISTANT }
+
+data class ChatMessageUi(
+    val id: String,
+    val role: ChatRole,
+    val senderLabel: String,
+    val text: String,
+    val timestamp: String,
+    val status: String = "",
+    val error: String = "",
+    val linkedTaskId: String? = null,
+)
+
 data class DelegatedTaskUi(
     val id: String,
     val agent: AgentKind,
@@ -106,6 +119,7 @@ data class WorkedToolCard(
     val status: String,
     val elapsedMs: Long,
     val detail: String,
+    val timestamp: String = "",
     val expanded: Boolean = false,
 )
 
@@ -150,6 +164,8 @@ internal data class QuickCodeSnapshot(
     val tasks: List<DelegatedTaskUi> = emptyList(),
     val mcpTools: List<McpToolUi> = emptyList(),
     val workedCards: List<WorkedToolCard> = emptyList(),
+    val chatMessages: List<ChatMessageUi> = emptyList(),
+    val voiceConsoleExpanded: Boolean = true,
     val internalPhone: InternalPhoneUiState = InternalPhoneUiState(),
     val accessibility: AccessibilityRuntimeState = AccessibilityRuntimeState(),
     val virtualScreen: VirtualScreenState = VirtualScreenState(),
@@ -187,6 +203,9 @@ sealed interface QuickCodeIntent {
     data class SendVoiceOrAgentPrompt(val prompt: String) : QuickCodeIntent
     data class StopTask(val taskId: String) : QuickCodeIntent
     data class ToggleWorkedCard(val id: String) : QuickCodeIntent
+    data class SetVoiceConsoleExpanded(val expanded: Boolean) : QuickCodeIntent
+    data class TestAgent(val agent: AgentKind) : QuickCodeIntent
+    data object ClearChat : QuickCodeIntent
     data object RefreshAll : QuickCodeIntent
 
     // Phase 2 Phone Automation + VirtualDisplay + Browser CDP
