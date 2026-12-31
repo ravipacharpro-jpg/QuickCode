@@ -49,4 +49,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         (application as QuickCodeApp).gateway.onAppResumed()
     }
+
+    override fun onPause() {
+        (application as QuickCodeApp).gateway.onAppPaused()
+        super.onPause()
+    }
 }

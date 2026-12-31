@@ -19,7 +19,9 @@ import dev.quickcode.mobile.data.runtime.RuntimeBootstrapInstaller
 import dev.quickcode.mobile.data.studio.ProotPtyTerminal
 import dev.quickcode.mobile.data.studio.WorkspaceStudioEngine
 import dev.quickcode.mobile.data.voice.QuickCodeVoiceEngine
+import dev.quickcode.mobile.data.voice.QuickCodeVoicePersona
 import dev.quickcode.mobile.data.voice.VoiceCallCallbacks
+import dev.quickcode.mobile.data.voice.VoiceContext
 import dev.quickcode.mobile.domain.AgentCatalogItem
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AgyHubUiState
@@ -90,6 +92,7 @@ internal class QuickCodeGateway(
     private val autoProvisionedAgy = AtomicBoolean(false)
     private val autoProvisionedOpenCode = AtomicBoolean(false)
     private val userPickedAgent = AtomicBoolean(false)
+    private val appForeground = AtomicBoolean(true)
     private val cardSeq = AtomicLong(0L)
     private val msgSeq = AtomicLong(0L)
     private fun nowHhMm(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
@@ -112,9 +115,16 @@ internal class QuickCodeGateway(
     fun latestVScreenBitmap(): Bitmap? = virtualScreen.latestFrameBitmap()
 
     fun onAppResumed() {
+        appForeground.set(true)
+        QuickCodeAccessibilityService.updateSelfForeground(true)
         checkClipboardForAuthRedirect()
         refreshInternalTelemetry()
         scope.launch { refreshDaemonState(probeVersions = false) }
+    }
+
+    fun onAppPaused() {
+        appForeground.set(false)
+        QuickCodeAccessibilityService.updateSelfForeground(false)
     }
 
     fun dispatch(intent: QuickCodeIntent) {
@@ -978,6 +988,7 @@ internal class QuickCodeGateway(
         voice.startCall(
             hubBaseUrl = hubUrl,
             csrfToken = latestHub.csrfToken,
+            personaProvider = { QuickCodeVoicePersona.buildInstructions(buildVoiceContext()) },
             callbacks = VoiceCallCallbacks(
                 onPhase = { phase, detail ->
                     _snapshot.update { it.copy(voicePhase = phase, voiceStatusText = detail) }
@@ -1027,6 +1038,43 @@ internal class QuickCodeGateway(
                     _snapshot.update { it.copy(voicePhase = VoicePhase.IDLE, voiceStatusText = err) }
                 },
             ),
+        )
+    }
+
+    private fun resolveAppLabel(pkg: String): String {
+        if (pkg.isBlank()) return ""
+        if (pkg == appContext.packageName) return "QuickCode"
+        return runCatching {
+            val pm = appContext.packageManager
+            val info = pm.getApplicationInfo(pkg, 0)
+            pm.getApplicationLabel(info).toString().trim()
+        }.getOrDefault("").ifBlank { pkg }
+    }
+
+    private fun buildVoiceContext(): VoiceContext {
+        val snap = _snapshot.value
+        val acc = QuickCodeAccessibilityService.state.value
+        val selfPkg = appContext.packageName
+        val insideSelf = appForeground.get() || acc.inSelfApp
+        val extPkg = acc.foregroundPackage.takeIf { it.isNotBlank() && it != selfPkg }.orEmpty()
+        val extLabel = resolveAppLabel(extPkg)
+        val fgPkg = if (insideSelf || extPkg.isBlank()) selfPkg else extPkg
+        val fgLabel = if (insideSelf || extPkg.isBlank()) "QuickCode" else extLabel
+        return VoiceContext(
+            appPackage = selfPkg,
+            foregroundAppLabel = fgLabel,
+            foregroundAppPackage = fgPkg,
+            lastExternalAppLabel = extLabel,
+            lastExternalAppPackage = extPkg,
+            activeTab = snap.tab.label,
+            activeAgentTitle = snap.selectedAgent.title,
+            openCodeNoKeyReady = snap.openCode.noKeyReady,
+            openCodeModel = snap.openCode.activeModel,
+            accessibilityEnabled = acc.connected,
+            audioRoute = snap.audioRoute.label,
+            agyLoggedIn = snap.agyHub.loggedIn,
+            daemonHealthy = snap.runtime.daemonHealthy,
+            localTime = nowHhMm(),
         )
     }
 

@@ -28,6 +28,7 @@ import kotlinx.coroutines.withContext
 internal data class AccessibilityRuntimeState(
     val connected: Boolean = false,
     val foregroundPackage: String = "",
+    val inSelfApp: Boolean = false,
     val overlayVisible: Boolean = true,
     val imeActive: Boolean = false,
     val imePackage: String = "",
@@ -88,6 +89,7 @@ class QuickCodeAccessibilityService : AccessibilityService() {
         mainHandler.post {
             if (overlayHost == null) {
                 overlayHost = QuickCodeOverlayHost(this).also { host ->
+                    host.setForegroundSuppressed(_state.value.inSelfApp)
                     if (overlayEnabledPref) host.showOrb()
                 }
             }
@@ -101,16 +103,24 @@ class QuickCodeAccessibilityService : AccessibilityService() {
         // every scroll/text event caused overlay view churn and surface recreation.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             val pkg = event.packageName?.toString().orEmpty()
-            if (pkg.isNotBlank()) {
+            if (pkg.isNotBlank() && !isTransientSystemOrImePackage(pkg)) {
                 val insideSelf = (pkg == packageName)
                 mainHandler.post { overlayHost?.setForegroundSuppressed(insideSelf) }
-                if (!insideSelf) {
-                    _state.value = _state.value.copy(foregroundPackage = pkg)
+                _state.value = if (insideSelf) {
+                    _state.value.copy(inSelfApp = true)
+                } else {
+                    _state.value.copy(inSelfApp = false, foregroundPackage = pkg)
                 }
             }
         }
         snapshotTick.incrementAndGet()
     }
+
+    private fun isTransientSystemOrImePackage(pkg: String): Boolean =
+        pkg == "com.android.systemui" ||
+            pkg.contains("inputmethod", ignoreCase = true) ||
+            pkg.contains("keyboard", ignoreCase = true) ||
+            pkg == "com.samsung.android.honeyboard"
 
     override fun onInterrupt() {
         _state.value = _state.value.copy(lastProof = "Accessibility interrupted by system")
@@ -441,5 +451,12 @@ class QuickCodeAccessibilityService : AccessibilityService() {
 
         private val _state = MutableStateFlow(AccessibilityRuntimeState())
         internal val state: StateFlow<AccessibilityRuntimeState> = _state.asStateFlow()
+
+        internal fun updateSelfForeground(inSelf: Boolean) {
+            _state.value = _state.value.copy(inSelfApp = inSelf)
+            instance?.let { svc ->
+                svc.mainHandler.post { svc.overlayHost?.setForegroundSuppressed(inSelf) }
+            }
+        }
     }
 }

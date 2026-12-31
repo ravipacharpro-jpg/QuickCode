@@ -1,5 +1,6 @@
 package dev.quickcode.mobile
 
+import dev.quickcode.mobile.data.voice.QuickCodeVoiceEngine
 import dev.quickcode.mobile.data.voice.VoiceProtoCodec
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -8,6 +9,7 @@ import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
 
 class VoiceProtoCodecTest {
 
@@ -64,5 +66,41 @@ class VoiceProtoCodecTest {
         assertEquals(0x1A, bytes[0].toInt() and 0xFF)
         val bits = ByteBuffer.wrap(bytes, bytes.size - 8, 8).order(ByteOrder.LITTLE_ENDIAN).double
         assertEquals(1.25, bits, 0.0001)
+    }
+
+    @Test
+    fun encodeSetupMatchesGoldenWireBytes() {
+        val encoded = VoiceProtoCodec.encodeSetup(
+            cascadeId = "probe",
+            voice = "Fola",
+            sampleRateHz = 16000,
+            agentName = "QuickCode Live Voice",
+            personaInstructions = "You are QuickCode voice assistant on Android.",
+        )
+        val b64 = Base64.getEncoder().encodeToString(encoded)
+        assertEquals(
+            "ClcKBXByb2JlEgRGb2xhGIB9ogEUUXVpY2tDb2RlIExpdmUgVm9pY2WqAS1Zb3UgYXJlIFF1aWNrQ29kZSB2b2ljZSBhc3Npc3RhbnQgb24gQW5kcm9pZC4=",
+            b64,
+        )
+    }
+
+    @Test
+    fun buildInitialFramesPlacesSetupFirstBeforePreRollMicAudio() {
+        val preRoll = ByteArray(1000) { (it and 0x7F).toByte() }
+        val frames = QuickCodeVoiceEngine.buildInitialFrames(
+            cascadeId = "cid-1",
+            voiceName = "Fola",
+            sampleRateHz = 16000,
+            agentName = QuickCodeVoiceEngine.AGENT_NAME,
+            personaInstructions = "Android QuickCode grounded context",
+            preRollPcm = preRoll,
+            micChunkBytes = 640,
+        )
+        assertEquals(3, frames.size)
+        // Frame 0: VoiceClientMessage.setup (field 1, wire 2 = 0x0A)
+        assertEquals(0x0A, frames[0][0].toInt() and 0xFF)
+        // Frames 1..2: VoiceClientMessage.mic_audio (field 2, wire 2 = 0x12)
+        assertEquals(0x12, frames[1][0].toInt() and 0xFF)
+        assertEquals(0x12, frames[2][0].toInt() and 0xFF)
     }
 }

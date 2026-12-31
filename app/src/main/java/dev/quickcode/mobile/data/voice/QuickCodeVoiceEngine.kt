@@ -90,6 +90,9 @@ internal class QuickCodeVoiceEngine(context: Context) {
     @Volatile private var playThread: Thread? = null
     @Volatile private var previousAudioMode: Int = AudioManager.MODE_NORMAL
     @Volatile private var outputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER
+    @Volatile private var activeCascadeId: String = ""
+    @Volatile private var activeVoiceName: String = "Fola"
+    @Volatile private var lastPersonaSent: String = ""
 
     val isRunning: Boolean get() = running.get()
 
@@ -166,6 +169,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
         csrfToken: String,
         voiceName: String = "Fola",
         conversationId: String = UUID.randomUUID().toString(),
+        personaProvider: () -> String = { "" },
         callbacks: VoiceCallCallbacks,
     ) {
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -189,6 +193,9 @@ internal class QuickCodeVoiceEngine(context: Context) {
 
         callbacks.onPhase(VoicePhase.CONNECTING, "Creating voice session…")
         val activeCid = createCascadeConversation(hubBaseUrl, csrfToken) ?: conversationId
+        activeCascadeId = activeCid
+        activeVoiceName = voiceName
+        lastPersonaSent = ""
 
         callbacks.onPhase(VoicePhase.CONNECTING, "Opening Voice.proto socket…")
         configureAudioRouting(outputRoute)
@@ -218,14 +225,20 @@ internal class QuickCodeVoiceEngine(context: Context) {
                     }
                     activeWs.set(webSocket)
                     callbacks.onPhase(VoicePhase.LISTENING, "Live Voice active (jetski-voice-proto)")
-                    // Drain 600ms pre-roll before allowing live mic frames to avoid out-of-order audio
+                    val persona = runCatching { personaProvider() }.getOrDefault("")
                     val preRoll = preRollBuffer.drain()
-                    var offset = 0
-                    while (offset < preRoll.size) {
-                        val end = minOf(offset + MIC_CHUNK_BYTES, preRoll.size)
-                        val msg = VoiceProtoCodec.encodeMicAudio(preRoll.copyOfRange(offset, end))
-                        webSocket.send(msg.toByteString())
-                        offset = end
+                    val initialFrames = buildInitialFrames(
+                        cascadeId = activeCid,
+                        voiceName = voiceName,
+                        sampleRateHz = MIC_SAMPLE_RATE,
+                        agentName = AGENT_NAME,
+                        personaInstructions = persona,
+                        preRollPcm = preRoll,
+                    )
+                    lastPersonaSent = persona
+                    Log.i(TAG, "Setup frame queued (bytes=${initialFrames.firstOrNull()?.size ?: 0}, preRollFrames=${maxOf(0, initialFrames.size - 1)})")
+                    for (frame in initialFrames) {
+                        webSocket.send(frame.toByteString())
                     }
                     wsReadyForLiveMic.set(true)
                 }
@@ -252,6 +265,27 @@ internal class QuickCodeVoiceEngine(context: Context) {
             },
         )
         activeWs.set(ws)
+    }
+
+    fun sendSetupUpdate(personaInstructions: String): Boolean {
+        if (!running.get() || !wsReadyForLiveMic.get()) return false
+        if (personaInstructions == lastPersonaSent) return false
+        val ws = activeWs.get() ?: return false
+        val cid = activeCascadeId
+        if (cid.isBlank()) return false
+        val frame = VoiceProtoCodec.encodeSetup(
+            cascadeId = cid,
+            voice = activeVoiceName,
+            sampleRateHz = MIC_SAMPLE_RATE,
+            agentName = AGENT_NAME,
+            personaInstructions = personaInstructions,
+        )
+        val ok = ws.send(frame.toByteString())
+        if (ok) {
+            lastPersonaSent = personaInstructions
+            Log.i(TAG, "Setup refresh sent (bytes=${frame.size})")
+        }
+        return ok
     }
 
     fun sendTypedTurn(text: String) {
@@ -312,6 +346,8 @@ internal class QuickCodeVoiceEngine(context: Context) {
         runCatching { audioTrack?.stop() }
         runCatching { audioTrack?.release() }
         audioTrack = null
+        activeCascadeId = ""
+        lastPersonaSent = ""
         restoreAudioRouting()
     }
 
@@ -539,12 +575,43 @@ internal class QuickCodeVoiceEngine(context: Context) {
         }
     }
 
-    private companion object {
+    internal companion object {
         const val TAG = "QuickCodeLiveVoice"
+        const val AGENT_NAME = "QuickCode"
         const val MIC_SAMPLE_RATE = 16_000
         const val PLAY_SAMPLE_RATE = 48_000
         const val MIC_CHUNK_BYTES = 640 // 20 ms at 16 kHz mono PCM16
         const val PRE_ROLL_BYTES = 19_200 // 600 ms at 16 kHz mono PCM16
         const val PLAY_SLICE_BYTES = 1920 // 20 ms at 48 kHz mono PCM16
+
+        /**
+         * Builds the initial WebSocket binary frames in strict wire order:
+         * frame 0 is always VoiceClientMessage.Setup, followed by pre-roll MicAudio chunks.
+         */
+        fun buildInitialFrames(
+            cascadeId: String,
+            voiceName: String,
+            sampleRateHz: Int,
+            agentName: String,
+            personaInstructions: String,
+            preRollPcm: ByteArray,
+            micChunkBytes: Int = MIC_CHUNK_BYTES,
+        ): List<ByteArray> {
+            val frames = ArrayList<ByteArray>(1 + (preRollPcm.size + micChunkBytes - 1) / micChunkBytes)
+            frames += VoiceProtoCodec.encodeSetup(
+                cascadeId = cascadeId,
+                voice = voiceName,
+                sampleRateHz = sampleRateHz,
+                agentName = agentName,
+                personaInstructions = personaInstructions,
+            )
+            var offset = 0
+            while (offset < preRollPcm.size) {
+                val end = minOf(offset + micChunkBytes, preRollPcm.size)
+                frames += VoiceProtoCodec.encodeMicAudio(preRollPcm.copyOfRange(offset, end))
+                offset = end
+            }
+            return frames
+        }
     }
 }

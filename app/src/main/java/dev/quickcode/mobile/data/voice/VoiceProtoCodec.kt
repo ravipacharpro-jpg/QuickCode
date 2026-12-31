@@ -39,6 +39,53 @@ internal object VoiceProtoCodec {
         data class AudioTiming(val seq: Int, val audioMs: Int, val playbackSpeed: Double) : ServerMessage
     }
 
+    fun encodeSetup(
+        cascadeId: String,
+        voice: String,
+        sampleRateHz: Int = 16000,
+        agentName: String = "",
+        personaInstructions: String = "",
+        asrHints: List<String> = emptyList(),
+    ): ByteArray {
+        val nested = ByteArrayOutputStream(256 + personaInstructions.length)
+        if (cascadeId.isNotEmpty()) {
+            writeTag(nested, 1, WIRE_LEN)
+            writeBytes(nested, cascadeId.toByteArray(Charsets.UTF_8))
+        }
+        if (voice.isNotEmpty()) {
+            writeTag(nested, 2, WIRE_LEN)
+            writeBytes(nested, voice.toByteArray(Charsets.UTF_8))
+        }
+        if (sampleRateHz > 0) {
+            writeTag(nested, 3, WIRE_VARINT)
+            writeVarint(nested, sampleRateHz.toLong())
+        }
+        val cleanHints = asrHints.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleanHints.isNotEmpty()) {
+            // AsrHint (Setup field 13): repeated string texts = field 5
+            val hintMsg = ByteArrayOutputStream(64)
+            for (phrase in cleanHints) {
+                writeTag(hintMsg, 5, WIRE_LEN)
+                writeBytes(hintMsg, phrase.toByteArray(Charsets.UTF_8))
+            }
+            writeTag(nested, 13, WIRE_LEN)
+            writeBytes(nested, hintMsg.toByteArray())
+        }
+        if (agentName.isNotEmpty()) {
+            writeTag(nested, 20, WIRE_LEN)
+            writeBytes(nested, agentName.toByteArray(Charsets.UTF_8))
+        }
+        if (personaInstructions.isNotEmpty()) {
+            writeTag(nested, 21, WIRE_LEN)
+            writeBytes(nested, personaInstructions.toByteArray(Charsets.UTF_8))
+        }
+        val payload = nested.toByteArray()
+        val out = ByteArrayOutputStream(payload.size + 4)
+        writeTag(out, 1, WIRE_LEN)
+        writeBytes(out, payload)
+        return out.toByteArray()
+    }
+
     fun encodeMicAudio(pcm16kMono: ByteArray): ByteArray {
         val out = ByteArrayOutputStream(pcm16kMono.size + 8)
         writeTag(out, 2, WIRE_LEN)
