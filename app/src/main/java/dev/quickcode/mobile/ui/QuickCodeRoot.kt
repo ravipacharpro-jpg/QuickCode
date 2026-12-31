@@ -3,13 +3,16 @@ package dev.quickcode.mobile.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,10 +34,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,7 +56,12 @@ import dev.quickcode.mobile.ui.theme.QuickCodeColors
 import dev.quickcode.mobile.ui.theme.QuickCodeSpace
 
 @Composable
-internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
+internal fun QuickCodeRoot(
+    gateway: QuickCodeGateway,
+    onRequestPermissions: () -> Unit = {},
+    onPickPhoto: () -> Unit = {},
+    onPickFile: () -> Unit = {},
+) {
     val state by gateway.snapshot.collectAsStateWithLifecycle()
 
     Scaffold(
@@ -66,12 +74,13 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(QuickCodeColors.Obsidian)
-                    .statusBarsPadding()
-                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .statusBarsPadding(),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .padding(horizontal = QuickCodeSpace.ScreenH),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -98,7 +107,7 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                     }
                     Surface(
                         color = QuickCodeColors.SurfaceCard,
-                        border = BorderStroke(1.dp, dotColor.copy(alpha = 0.35f)),
+                        border = BorderStroke(0.75.dp, dotColor.copy(alpha = 0.35f)),
                         shape = RoundedCornerShape(999.dp),
                     ) {
                         Row(
@@ -122,11 +131,14 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                 }
 
                 if (state.runtime.phase != BootstrapPhase.READY) {
-                    BootstrapBanner(
-                        runtime = state.runtime,
-                        onRetry = { gateway.dispatch(QuickCodeIntent.RetryBootstrap) },
-                    )
+                    Box(modifier = Modifier.padding(start = QuickCodeSpace.ScreenH, end = QuickCodeSpace.ScreenH, bottom = 10.dp)) {
+                        BootstrapBanner(
+                            runtime = state.runtime,
+                            onRetry = { gateway.dispatch(QuickCodeIntent.RetryBootstrap) },
+                        )
+                    }
                 }
+                HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.65f), thickness = 0.5.dp)
             }
         },
         bottomBar = {
@@ -136,12 +148,12 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                     .background(QuickCodeColors.Obsidian)
                     .navigationBarsPadding(),
             ) {
-                HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.7f), thickness = 1.dp)
+                HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.65f), thickness = 0.5.dp)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(60.dp)
-                        .padding(horizontal = 8.dp),
+                        .height(56.dp)
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -153,27 +165,29 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                             QuickCodeTab.STUDIO -> Icons.Rounded.FolderOpen
                             QuickCodeTab.AGENTS -> Icons.Rounded.AutoAwesome
                         }
+                        val tint = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted
                         Column(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (selected) QuickCodeColors.AccentDim.copy(alpha = 0.85f) else Color.Transparent)
-                                .clickable { gateway.dispatch(QuickCodeIntent.SelectTab(tab)) }
-                                .padding(vertical = 7.dp),
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { gateway.dispatch(QuickCodeIntent.SelectTab(tab)) }
+                                .padding(vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = tab.label,
-                                modifier = Modifier.size(20.dp),
-                                tint = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
+                                modifier = Modifier.size(22.dp),
+                                tint = tint,
                             )
                             Text(
                                 text = tab.label,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = tint,
                             )
                         }
                     }
@@ -185,11 +199,23 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
             modifier = Modifier
                 .fillMaxSize()
                 .background(QuickCodeColors.Void)
-                .padding(padding),
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding(),
         ) {
             when (state.tab) {
-                QuickCodeTab.VOICE -> HubScreen(state = state, dispatch = gateway::dispatch)
-                QuickCodeTab.PHONE -> PhoneScreen(state = state, gateway = gateway, dispatch = gateway::dispatch)
+                QuickCodeTab.VOICE -> HubScreen(
+                    state = state,
+                    dispatch = gateway::dispatch,
+                    onPickPhoto = onPickPhoto,
+                    onPickFile = onPickFile,
+                    onRequestPermissions = onRequestPermissions,
+                )
+                QuickCodeTab.PHONE -> PhoneScreen(
+                    state = state,
+                    dispatch = gateway::dispatch,
+                    onRequestPermissions = onRequestPermissions,
+                )
                 QuickCodeTab.STUDIO -> StudioScreen(state = state, dispatch = gateway::dispatch)
                 QuickCodeTab.AGENTS -> AgentsScreen(state = state, dispatch = gateway::dispatch)
             }

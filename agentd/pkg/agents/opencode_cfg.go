@@ -23,15 +23,55 @@ var DefaultOpenCodeFreeModels = []string{
 }
 
 type OpenCodeStatus struct {
-	Installed     bool     `json:"installed"`
-	BinaryPath    string   `json:"binary_path,omitempty"`
-	ActiveModel   string   `json:"active_model"`
-	NoKeyReady    bool     `json:"no_key_ready"`
-	McpConfigured bool     `json:"mcp_configured"`
-	OllamaURL     string   `json:"ollama_url,omitempty"`
-	OllamaModels  []string `json:"ollama_models,omitempty"`
-	Models        []string `json:"models"`
+	Installed      bool     `json:"installed"`
+	BinaryPath     string   `json:"binary_path,omitempty"`
+	ActiveModel    string   `json:"active_model"`
+	Mode           string   `json:"mode"`
+	NoKeyReady     bool     `json:"no_key_ready"`
+	McpConfigured  bool     `json:"mcp_configured"`
+	OllamaURL      string   `json:"ollama_url,omitempty"`
+	OllamaModels   []string `json:"ollama_models,omitempty"`
+	Models         []string `json:"models"`
+	CustomProvider string   `json:"custom_provider,omitempty"`
+	CustomBaseURL  string   `json:"custom_base_url,omitempty"`
+	HasCustomKey   bool     `json:"has_custom_key"`
+	APIKeyHint     string   `json:"api_key_hint,omitempty"`
 }
+
+type OpenCodeConfigParams struct {
+	Model          string `json:"model"`
+	Mode           string `json:"mode"`
+	OllamaURL      string `json:"ollama_url"`
+	CustomProvider string `json:"custom_provider"`
+	CustomBaseURL  string `json:"custom_base_url"`
+	CustomAPIKey   string `json:"custom_api_key"`
+	ClearCustomKey bool   `json:"clear_custom_key"`
+}
+
+type AgyStatus struct {
+	Model           string   `json:"model"`
+	Mode            string   `json:"mode"`
+	VoiceName       string   `json:"voice_name"`
+	AvailableModels []string `json:"available_models"`
+	AvailableModes  []string `json:"available_modes"`
+	AvailableVoices []string `json:"available_voices"`
+}
+
+type agentPrefs struct {
+	OpenCodeMode   string `json:"opencode_mode,omitempty"`
+	CustomProvider string `json:"custom_provider,omitempty"`
+	CustomBaseURL  string `json:"custom_base_url,omitempty"`
+	CustomAPIKey   string `json:"custom_api_key,omitempty"`
+	AgyModel       string `json:"agy_model,omitempty"`
+	AgyMode        string `json:"agy_mode,omitempty"`
+	AgyVoice       string `json:"agy_voice,omitempty"`
+}
+
+var (
+	DefaultAgyModels = []string{"", "gemini-2.5-pro", "gemini-2.5-flash"}
+	DefaultAgyModes  = []string{"auto", "accept-edits", "plan"}
+	DefaultAgyVoices = []string{"Fola", "Kore", "Aoede", "Puck", "Charon", "Fenrir"}
+)
 
 var (
 	ocCacheMu    sync.Mutex
@@ -61,6 +101,126 @@ func (r *Registry) saveOpenCodeMap(cfg map[string]interface{}) error {
 		return err
 	}
 	return os.WriteFile(p, encoded, 0o600)
+}
+
+func (r *Registry) prefsPath() string {
+	return filepath.Join(r.homeDir, ".config", "quickcode", "agent_prefs.json")
+}
+
+func (r *Registry) loadPrefs() agentPrefs {
+	var p agentPrefs
+	if data, err := os.ReadFile(r.prefsPath()); err == nil {
+		_ = json.Unmarshal(data, &p)
+	}
+	if p.OpenCodeMode != "plan" {
+		p.OpenCodeMode = "build"
+	}
+	if p.AgyMode != "accept-edits" && p.AgyMode != "plan" {
+		p.AgyMode = "auto"
+	}
+	if strings.TrimSpace(p.AgyVoice) == "" {
+		p.AgyVoice = "Fola"
+	}
+	return p
+}
+
+func (r *Registry) savePrefs(p agentPrefs) error {
+	path := r.prefsPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	encoded, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, encoded, 0o600)
+}
+
+func maskKeyHint(k string) string {
+	k = strings.TrimSpace(k)
+	if k == "" {
+		return ""
+	}
+	if len(k) <= 8 {
+		return "••••"
+	}
+	return k[:4] + "…" + k[len(k)-3:]
+}
+
+func normalizeProvider(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "openai":
+		return "openai"
+	case "anthropic":
+		return "anthropic"
+	case "google", "gemini":
+		return "google"
+	case "deepseek":
+		return "deepseek"
+	case "custom":
+		return "custom"
+	default:
+		return "openrouter"
+	}
+}
+
+func (r *Registry) SelectedOpenCodeMode() string {
+	return r.loadPrefs().OpenCodeMode
+}
+
+func (r *Registry) SelectedOpenCodeEnv() []string {
+	p := r.loadPrefs()
+	k := strings.TrimSpace(p.CustomAPIKey)
+	if k == "" {
+		return nil
+	}
+	switch normalizeProvider(p.CustomProvider) {
+	case "openai":
+		return []string{"OPENAI_API_KEY=" + k}
+	case "anthropic":
+		return []string{"ANTHROPIC_API_KEY=" + k}
+	case "google":
+		return []string{"GEMINI_API_KEY=" + k, "GOOGLE_GENERATIVE_AI_API_KEY=" + k}
+	case "deepseek":
+		return []string{"DEEPSEEK_API_KEY=" + k}
+	case "custom":
+		return []string{"OPENAI_API_KEY=" + k}
+	default:
+		return []string{"OPENROUTER_API_KEY=" + k}
+	}
+}
+
+func (r *Registry) GetAgyStatus() AgyStatus {
+	p := r.loadPrefs()
+	return AgyStatus{
+		Model:           strings.TrimSpace(p.AgyModel),
+		Mode:            p.AgyMode,
+		VoiceName:       p.AgyVoice,
+		AvailableModels: append([]string(nil), DefaultAgyModels...),
+		AvailableModes:  append([]string(nil), DefaultAgyModes...),
+		AvailableVoices: append([]string(nil), DefaultAgyVoices...),
+	}
+}
+
+func (r *Registry) ConfigureAgy(model, mode, voiceName string) (AgyStatus, error) {
+	p := r.loadPrefs()
+	if mode != "" {
+		switch strings.ToLower(strings.TrimSpace(mode)) {
+		case "accept-edits", "plan", "auto":
+			p.AgyMode = strings.ToLower(strings.TrimSpace(mode))
+		}
+	}
+	// model may intentionally be cleared back to "" (auto default)
+	if mode != "" || model != "" || voiceName == "" {
+		p.AgyModel = strings.TrimSpace(model)
+	}
+	if strings.TrimSpace(voiceName) != "" {
+		p.AgyVoice = strings.TrimSpace(voiceName)
+	}
+	if err := r.savePrefs(p); err != nil {
+		return r.GetAgyStatus(), err
+	}
+	return r.GetAgyStatus(), nil
 }
 
 func (r *Registry) SelectedOpenCodeModel() string {
@@ -101,32 +261,87 @@ func (r *Registry) GetOpenCodeStatus() OpenCodeStatus {
 
 	ollamaModels := probeOllamaTags(ollamaURL)
 	models := r.discoverOpenCodeModels(bin, ollamaModels)
+	prefs := r.loadPrefs()
 
 	return OpenCodeStatus{
-		Installed:     bin != "",
-		BinaryPath:    bin,
-		ActiveModel:   activeModel,
-		NoKeyReady:    bin != "",
-		McpConfigured: mcpOK,
-		OllamaURL:     ollamaURL,
-		OllamaModels:  ollamaModels,
-		Models:        models,
+		Installed:      bin != "",
+		BinaryPath:     bin,
+		ActiveModel:    activeModel,
+		Mode:           prefs.OpenCodeMode,
+		NoKeyReady:     bin != "",
+		McpConfigured:  mcpOK,
+		OllamaURL:      ollamaURL,
+		OllamaModels:   ollamaModels,
+		Models:         models,
+		CustomProvider: prefs.CustomProvider,
+		CustomBaseURL:  prefs.CustomBaseURL,
+		HasCustomKey:   strings.TrimSpace(prefs.CustomAPIKey) != "",
+		APIKeyHint:     maskKeyHint(prefs.CustomAPIKey),
 	}
 }
 
-func (r *Registry) ConfigureOpenCode(model, ollamaURL string) (OpenCodeStatus, error) {
+func (r *Registry) ConfigureOpenCode(params OpenCodeConfigParams) (OpenCodeStatus, error) {
 	cfg := r.loadOpenCodeMap()
+	prefs := r.loadPrefs()
 	if _, ok := cfg["$schema"]; !ok {
 		cfg["$schema"] = "https://opencode.ai/config.json"
 	}
-	cleanModel := strings.TrimSpace(model)
+	cleanModel := strings.TrimSpace(params.Model)
 	if cleanModel != "" {
 		cfg["model"] = cleanModel
 	} else if m, _ := cfg["model"].(string); strings.TrimSpace(m) == "" {
 		cfg["model"] = DefaultOpenCodeFreeModels[0]
 	}
 
-	cleanOllama := strings.TrimRight(strings.TrimSpace(ollamaURL), "/")
+	if m := strings.ToLower(strings.TrimSpace(params.Mode)); m == "build" || m == "plan" {
+		prefs.OpenCodeMode = m
+	}
+	if params.ClearCustomKey {
+		prefs.CustomAPIKey = ""
+		prefs.CustomBaseURL = ""
+		prefs.CustomProvider = ""
+		if providers, ok := cfg["providers"].(map[string]interface{}); ok {
+			delete(providers, "custom")
+		}
+	} else {
+		if strings.TrimSpace(params.CustomProvider) != "" {
+			prefs.CustomProvider = normalizeProvider(params.CustomProvider)
+		}
+		if strings.TrimSpace(params.CustomBaseURL) != "" {
+			prefs.CustomBaseURL = strings.TrimRight(strings.TrimSpace(params.CustomBaseURL), "/")
+		}
+		if strings.TrimSpace(params.CustomAPIKey) != "" {
+			prefs.CustomAPIKey = strings.TrimSpace(params.CustomAPIKey)
+		}
+	}
+
+	if prefs.CustomProvider == "custom" && prefs.CustomBaseURL != "" && prefs.CustomAPIKey != "" {
+		providers, _ := cfg["providers"].(map[string]interface{})
+		if providers == nil {
+			providers = map[string]interface{}{}
+		}
+		customModelID := strings.TrimPrefix(cleanModel, "custom/")
+		if customModelID == "" || customModelID == cleanModel {
+			customModelID = "default"
+		}
+		providers["custom"] = map[string]interface{}{
+			"name":    "Custom OpenAI-Compatible",
+			"package": "@ai-sdk/openai-compatible",
+			"settings": map[string]interface{}{
+				"baseURL": prefs.CustomBaseURL,
+				"apiKey":  prefs.CustomAPIKey,
+			},
+			"models": map[string]interface{}{
+				customModelID: map[string]interface{}{
+					"name":         customModelID,
+					"capabilities": map[string]interface{}{"tools": true, "input": []string{"text"}, "output": []string{"text"}},
+				},
+			},
+		}
+		cfg["providers"] = providers
+	}
+
+	cleanOllama := strings.TrimRight(strings.TrimSpace(params.OllamaURL), "/")
 	if cleanOllama != "" {
 		providers, _ := cfg["providers"].(map[string]interface{})
 		if providers == nil {
@@ -162,6 +377,9 @@ func (r *Registry) ConfigureOpenCode(model, ollamaURL string) (OpenCodeStatus, e
 		}
 	}
 
+	if err := r.savePrefs(prefs); err != nil {
+		return r.GetOpenCodeStatus(), err
+	}
 	if err := r.saveOpenCodeMap(cfg); err != nil {
 		return r.GetOpenCodeStatus(), err
 	}

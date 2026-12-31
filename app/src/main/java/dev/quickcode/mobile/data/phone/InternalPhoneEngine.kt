@@ -2,8 +2,10 @@ package dev.quickcode.mobile.data.phone
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.BatteryManager
 import android.provider.Settings
 import org.json.JSONArray
@@ -52,21 +54,67 @@ internal class InternalPhoneEngine(context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         } ?: return Result.failure(IllegalStateException("No launchable Intent for ${match.packageName}"))
 
-        appContext.startActivity(launch)
-        return Result.success(match)
+        return runCatching {
+            appContext.startActivity(launch)
+            match
+        }
     }
 
-    fun openAccessibilitySettings() {
+    fun openAccessibilitySettings(): Result<Unit> = runCatching {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         appContext.startActivity(intent)
     }
 
-    fun openAppInfoSettings() {
+    fun openAppInfoSettings(): Result<Unit> = runCatching {
         val intent = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            android.net.Uri.fromParts("package", appContext.packageName, null),
+            Uri.fromParts("package", appContext.packageName, null),
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         appContext.startActivity(intent)
+    }
+
+    fun openWirelessDebugging(): Result<Unit> = runCatching {
+        val devIntent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(devIntent) }.onFailure {
+            appContext.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    fun isShizukuInstalled(): Boolean = runCatching {
+        pm.getPackageInfo(SHIZUKU_PKG, PackageManager.PackageInfoFlags.of(0))
+        true
+    }.getOrElse {
+        @Suppress("DEPRECATION")
+        runCatching { pm.getPackageInfo(SHIZUKU_PKG, 0); true }.getOrDefault(false)
+    }
+
+    /**
+     * Checks Shizuku user service provider safely without requiring a compile-time aidl/maven dependency.
+     */
+    fun isShizukuRunning(): Boolean {
+        if (!isShizukuInstalled()) return false
+        return runCatching {
+            val uri = Uri.parse("content://$SHIZUKU_PKG.shizuku")
+            val bundle = appContext.contentResolver.call(uri, "getBinder", null, null)
+            val binder = bundle?.getBinder("binder")
+            binder != null && binder.isBinderAlive
+        }.getOrDefault(false)
+    }
+
+    fun openShizukuApp(): Result<Unit> = runCatching {
+        val launch = pm.getLaunchIntentForPackage(SHIZUKU_PKG)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (launch != null) {
+            appContext.startActivity(launch)
+        } else {
+            val play = Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(play)
+        }
+    }
+
+    private companion object {
+        const val SHIZUKU_PKG = "moe.shizuku.privileged.api"
     }
 
     fun telemetryJson(): JSONObject {

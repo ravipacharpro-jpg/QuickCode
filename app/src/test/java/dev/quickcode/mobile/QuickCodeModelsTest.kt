@@ -1,22 +1,155 @@
 package dev.quickcode.mobile
 
+import dev.quickcode.mobile.data.phone.UiNodeSnapshot
+import dev.quickcode.mobile.data.gateway.PersistedQuickCodeState
+import dev.quickcode.mobile.data.gateway.QuickCodeStateStore
+import dev.quickcode.mobile.data.voice.VoiceAction
+import dev.quickcode.mobile.data.voice.VoiceActionRouter
+import dev.quickcode.mobile.domain.AgentCatalogItem
 import dev.quickcode.mobile.domain.AgentKind
+import dev.quickcode.mobile.domain.AudioOutputRoute
 import dev.quickcode.mobile.domain.BootstrapPhase
+import dev.quickcode.mobile.domain.ChatMessageUi
+import dev.quickcode.mobile.domain.ChatRole
+import dev.quickcode.mobile.domain.ChatTextSize
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.StudioSection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
 
 class QuickCodeModelsTest {
 
     @Test
-    fun phase3ExposesFourTabsFourStudioSectionsAndFiveClis() {
+    fun phase3ExposesFourTabsTwoStudioSectionsAndFiveClis() {
         assertEquals(4, QuickCodeTab.entries.size)
-        assertEquals(4, StudioSection.entries.size)
+        assertEquals(2, StudioSection.entries.size)
         assertEquals(5, AgentKind.entries.size)
         val snapshot = QuickCodeSnapshot()
         assertEquals(QuickCodeTab.VOICE, snapshot.tab)
         assertEquals(BootstrapPhase.CHECKING, snapshot.runtime.phase)
+    }
+
+    @Test
+    fun stateStorePersistsAndRestoresChatAgentModelAndRoutines() {
+        val dir = Files.createTempDirectory("qc-store-test").toFile()
+        val store = QuickCodeStateStore(dir.resolve("state.json"))
+        val saved = PersistedQuickCodeState(
+            selectedAgent = AgentKind.CLAUDE,
+            openCodeModel = "opencode/deepseek-v4.1-flash-free",
+            openCodeMode = "plan",
+            agyModel = "gemini-2.5-pro",
+            agyMode = "accept-edits",
+            agyVoice = "Kore",
+            chatTextSize = ChatTextSize.COMPACT,
+            audioRoute = AudioOutputRoute.EARPIECE,
+            chatMessages = listOf(
+                ChatMessageUi(id = "1", role = ChatRole.USER, senderLabel = "You", text = "hello", timestamp = "18:30", status = "sent"),
+                ChatMessageUi(id = "2", role = ChatRole.ASSISTANT, senderLabel = "Claude", text = "working", timestamp = "18:30", status = "running"),
+                ChatMessageUi(id = "3", role = ChatRole.ASSISTANT, senderLabel = "Claude", text = "done", timestamp = "18:31", status = "completed"),
+            ),
+        )
+        store.save(saved)
+        val restored = store.load()
+        assertEquals(AgentKind.CLAUDE, restored.selectedAgent)
+        assertEquals("opencode/deepseek-v4.1-flash-free", restored.openCodeModel)
+        assertEquals("plan", restored.openCodeMode)
+        assertEquals("gemini-2.5-pro", restored.agyModel)
+        assertEquals("accept-edits", restored.agyMode)
+        assertEquals("Kore", restored.agyVoice)
+        assertEquals(ChatTextSize.COMPACT, restored.chatTextSize)
+        assertEquals(AudioOutputRoute.EARPIECE, restored.audioRoute)
+        assertEquals(2, restored.chatMessages.size) // running transient task filtered out
+        assertTrue(restored.routines.isNotEmpty())
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun stateStoreDeduplicatesLegacyDuplicateMessageIds() {
+        val dir = Files.createTempDirectory("qc-dup-test").toFile()
+        val f = dir.resolve("state.json")
+        f.writeText(
+            """{"chat_messages":[
+                {"id":"m-2","role":"USER","sender_label":"You","text":"one"},
+                {"id":"m-2","role":"ASSISTANT","sender_label":"OpenCode","text":"two"}
+            ]}""",
+        )
+        val loaded = QuickCodeStateStore(f).load()
+        assertEquals(2, loaded.chatMessages.size)
+        assertEquals(2, loaded.chatMessages.map { it.id }.toSet().size)
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun resolveTargetAgentHonorsExplicitSingleAndMultiUsableFallbacks() {
+        val mixedCatalog = listOf(
+            AgentCatalogItem(kind = AgentKind.ANTIGRAVITY, installed = true),
+            AgentCatalogItem(kind = AgentKind.OPENCODE, installed = true),
+            AgentCatalogItem(kind = AgentKind.CLAUDE, installed = false),
+        )
+        // Explicit request wins when installed
+        assertEquals(
+            AgentKind.ANTIGRAVITY,
+            VoiceActionRouter.resolveTargetAgent("antigravity", mixedCatalog, AgentKind.OPENCODE, openCodeNoKeyReady = true, agyLoggedIn = true),
+        )
+        // Sole usable auto-selects OpenCode when Antigravity is not logged in
+        assertEquals(
+            AgentKind.OPENCODE,
+            VoiceActionRouter.resolveTargetAgent("auto", mixedCatalog, AgentKind.ANTIGRAVITY, openCodeNoKeyReady = true, agyLoggedIn = false),
+        )
+        // When both are usable and auto requested, honors selectedAgent
+        assertEquals(
+            AgentKind.ANTIGRAVITY,
+            VoiceActionRouter.resolveTargetAgent("auto", mixedCatalog, AgentKind.ANTIGRAVITY, openCodeNoKeyReady = true, agyLoggedIn = true),
+        )
+    }
+
+    @Test
+    fun voiceActionRouterParsesAppLaunchNavStructuredTaskAndStripsTags() {
+        val router = VoiceActionRouter()
+        val a1 = router.routeUserUtterance("Chrome kholo", nowMs = 1000L)
+        assertTrue(a1 is VoiceAction.OpenApp)
+        assertEquals("Chrome", (a1 as VoiceAction.OpenApp).query)
+        // Duplicate within dedupe window suppressed
+        assertNull(router.routeUserUtterance("open chrome", nowMs = 2000L))
+        // Different command dispatches immediately
+        assertEquals(VoiceAction.PhoneNav("back"), router.routeUserUtterance("back karo", nowMs = 2500L))
+        assertEquals(VoiceAction.DelegateCoding("run tests"), router.routeUserUtterance("run tests", nowMs = 3000L))
+
+        val stream = """Mainne task bhej diya hai. [DELEGATE_TASK agent="opencode" title="Fix Build"]Inspect build.gradle and run unit tests.[/DELEGATE_TASK]"""
+        val directives1 = router.routeModelDirective(stream)
+        assertEquals(1, directives1.size)
+        val task = directives1[0] as VoiceAction.DelegateStructuredTask
+        assertEquals("opencode", task.agentHint)
+        assertEquals("Fix Build", task.title)
+        assertEquals("Inspect build.gradle and run unit tests.", task.prompt)
+        // Repeated streaming updates must not re-fire the same completed directive
+        assertTrue(router.routeModelDirective("$stream Baaki sab theek.").isEmpty())
+        assertEquals("Mainne task bhej diya hai.", VoiceActionRouter.stripControlTags(stream))
+
+        val typeActs = router.routeModelDirective("Updated. [ACTION:type|Name|Rahul] [ACTION:type|Name|Amit]")
+        assertEquals(listOf(VoiceAction.TypeText("Name", "Rahul"), VoiceAction.TypeText("Name", "Amit")), typeActs)
+
+        val tapAt = router.routeModelDirective("Clicking [ACTION:tap_xy|360,820]")
+        assertEquals(listOf(VoiceAction.TapAt(360f, 820f)), tapAt)
+        assertEquals(4 to null, VoiceActionRouter.parseTargetIndex("#4"))
+        assertEquals(null to "Search", VoiceActionRouter.parseTargetIndex("Search"))
+    }
+
+    @Test
+    fun formatCompactScreenDigestComputesCenterCoordsAndMasksPasswords() {
+        val nodes = listOf(
+            UiNodeSnapshot(0, "Search", "id/search", "EditText", "com.android.chrome", "[100,100][500,200]", clickable = true, editable = true, scrollable = false, focused = true, isPassword = false),
+            UiNodeSnapshot(1, "secret123", "id/pw", "EditText", "com.android.chrome", "[100,300][500,400]", clickable = true, editable = true, scrollable = false, focused = false, isPassword = true),
+            UiNodeSnapshot(2, "Go", "id/go", "Button", "com.android.chrome", "[520,100][680,200]", clickable = true, editable = false, scrollable = false, focused = false, isPassword = false),
+        )
+        val digest = VoiceActionRouter.formatCompactScreenDigest(nodes)
+        assertTrue(digest.contains("#0 Search [edit @300,150]"))
+        assertTrue(digest.contains("#1 [PASSWORD] [edit @300,350]"))
+        assertTrue(digest.contains("#2 Go [tap @600,150]"))
+        assertTrue(!digest.contains("secret123"))
     }
 }

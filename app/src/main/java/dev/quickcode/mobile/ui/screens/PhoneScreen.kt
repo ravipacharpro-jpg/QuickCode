@@ -2,30 +2,35 @@ package dev.quickcode.mobile.ui.screens
 
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,52 +48,42 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import dev.quickcode.mobile.data.gateway.QuickCodeGateway
+import dev.quickcode.mobile.domain.AgentKind
+import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
+import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
 import dev.quickcode.mobile.ui.theme.QuickCodeSpace
-
-private enum class NodeFilter(val label: String) {
-    ALL("All"),
-    CLICKABLE("Clickable"),
-    EDITABLE("Editable"),
-    SENSITIVE("Sensitive"),
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PhoneScreen(
     state: QuickCodeSnapshot,
-    gateway: QuickCodeGateway,
     dispatch: (QuickCodeIntent) -> Unit,
+    onRequestPermissions: () -> Unit = {},
 ) {
     var appQuery by remember { mutableStateOf("") }
-    var typeText by remember { mutableStateOf("") }
-    var vscreenUrl by remember { mutableStateOf(state.virtualScreen.currentUrl) }
-    var nodeFilter by remember { mutableStateOf(NodeFilter.ALL) }
-    var showPhoneSheet by remember { mutableStateOf(false) }
+    var showLaunchSheet by remember { mutableStateOf(false) }
+    var showRoutineSheet by remember { mutableStateOf(false) }
+    var showAdbSheet by remember { mutableStateOf(false) }
+    var adbAddr by remember { mutableStateOf("127.0.0.1:5555") }
+    var adbPairCode by remember { mutableStateOf("") }
+    var routineTitle by remember { mutableStateOf("") }
+    var routinePrompt by remember { mutableStateOf("") }
 
-    val filteredNodes = remember(state.accessibility.nodes, nodeFilter) {
-        when (nodeFilter) {
-            NodeFilter.ALL -> state.accessibility.nodes
-            NodeFilter.CLICKABLE -> state.accessibility.nodes.filter { it.clickable }
-            NodeFilter.EDITABLE -> state.accessibility.nodes.filter { it.editable }
-            NodeFilter.SENSITIVE -> state.accessibility.nodes.filter { it.isPassword }
-        }
-    }
+    val openCodeReady = state.catalog.firstOrNull { it.kind == AgentKind.OPENCODE }?.installed == true || state.openCode.noKeyReady
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = QuickCodeSpace.ScreenV),
         verticalArrangement = Arrangement.spacedBy(QuickCodeSpace.SectionGap),
     ) {
-        // 1. Primary Phone Control Card (One primary CTA + ••• Menu)
+        // 1. Phone Automation Card (Clean Apple Settings Group)
         item {
             Surface(
                 color = QuickCodeColors.SurfaceCard,
@@ -112,9 +107,9 @@ internal fun PhoneScreen(
                             )
                             Text(
                                 text = if (state.accessibility.connected) {
-                                    "Connected • ${state.accessibility.foregroundPackage.ifBlank { "ready" }}"
+                                    "Connected · ${state.accessibility.foregroundPackage.ifBlank { "ready" }}"
                                 } else {
-                                    "Smart Accessibility control off"
+                                    "Accessibility control off"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (state.accessibility.connected) QuickCodeColors.Cyan else QuickCodeColors.Amber,
@@ -124,12 +119,36 @@ internal fun PhoneScreen(
                             color = QuickCodeColors.SurfaceElevated,
                             border = QuickCodeCardDefaults.Border,
                             shape = CircleShape,
-                            modifier = Modifier.size(38.dp),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable { showLaunchSheet = true },
                         ) {
-                            IconButton(onClick = { showPhoneSheet = true }) {
-                                Icon(Icons.Rounded.MoreHoriz, contentDescription = "Phone Tools", tint = QuickCodeColors.InkPrimary)
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreHoriz,
+                                    contentDescription = "Launch App",
+                                    tint = QuickCodeColors.InkPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
+                    }
+
+                    HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.6f), thickness = 0.5.dp)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("Floating Assistant Orb", style = MaterialTheme.typography.bodyMedium, color = QuickCodeColors.InkPrimary)
+                            Text("Shown when using other apps", style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted)
+                        }
+                        Switch(
+                            checked = state.accessibility.connected && state.accessibility.overlayVisible,
+                            onCheckedChange = { dispatch(QuickCodeIntent.SetOverlayOrbEnabled(it)) },
+                        )
                     }
 
                     if (!state.accessibility.connected) {
@@ -144,172 +163,265 @@ internal fun PhoneScreen(
                         )
                         Button(
                             modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.ControlH),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                             onClick = { dispatch(QuickCodeIntent.OpenAccessibilitySettings) },
                         ) {
-                            Text("Enable Accessibility")
+                            Text("Enable Accessibility", maxLines = 1)
                         }
                     } else {
-                        Button(
-                            modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.ControlH),
-                            onClick = { dispatch(QuickCodeIntent.RefreshPhoneScreenTree) },
-                        ) {
-                            Text("Inspect Active Screen")
-                        }
-                    }
-
-                    state.accessibility.handoffRequired?.let { h ->
-                        Surface(
-                            color = QuickCodeColors.SurfaceElevated,
-                            border = BorderStroke(1.dp, QuickCodeColors.Coral.copy(alpha = 0.5f)),
-                            shape = QuickCodeCardDefaults.CompactShape,
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("Back" to "back", "Home" to "home", "Recents" to "recents").forEach { (label, act) ->
+                                OutlinedButton(
+                                    modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction(act)) },
                                 ) {
-                                    Text("HAND-OVER: ${h.category.title}", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.Coral)
-                                    OutlinedButton(
-                                        modifier = Modifier.height(32.dp),
-                                        onClick = { dispatch(QuickCodeIntent.ClearAccessibilityHandoff) },
-                                    ) { Text("Resume", style = MaterialTheme.typography.labelSmall) }
+                                    Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                 }
-                                Text(h.reason, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkPrimary)
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // 2. Quick App Launcher Strip (0ms Layer 1)
-        if (state.internalPhone.quickApps.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Quick Launch",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = QuickCodeColors.InkMuted,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        state.internalPhone.quickApps.take(8).forEach { label ->
-                            AssistChip(
-                                onClick = { dispatch(QuickCodeIntent.LaunchAppByQuery(label)) },
-                                label = { Text(label, maxLines = 1) },
-                            )
-                        }
+                    if (state.accessibility.lastProof.isNotBlank()) {
+                        Text(
+                            text = "Last: ${state.accessibility.lastProof}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = QuickCodeColors.InkMuted,
+                        )
                     }
                 }
             }
         }
 
-        // 3. Active VirtualDisplay Preview (shown cleanly ONLY when active)
-        if (state.virtualScreen.active) {
-            item {
+        // 2. Unified System Readiness Checklist (Apple Settings Inset Group)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "SYSTEM READINESS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = QuickCodeColors.InkMuted,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
                 Surface(
                     color = QuickCodeColors.SurfaceCard,
                     shape = QuickCodeCardDefaults.Shape,
                     border = QuickCodeCardDefaults.Border,
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(QuickCodeSpace.CardPad),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ReadinessRow(
+                            title = "Microphone",
+                            subtitle = if (state.micGranted) "Granted for Live Voice" else "Required for voice calls",
+                            ready = state.micGranted,
+                            actionLabel = "Allow",
+                            onAction = onRequestPermissions,
+                        )
+                        Hairline()
+                        ReadinessRow(
+                            title = "Notifications",
+                            subtitle = if (state.notificationsGranted) "Active background alerts" else "Needed for background calls",
+                            ready = state.notificationsGranted,
+                            actionLabel = "Allow",
+                            onAction = onRequestPermissions,
+                        )
+                        Hairline()
+                        ReadinessRow(
+                            title = "Accessibility Control",
+                            subtitle = if (state.accessibility.connected) "Find -> Act -> Prove active" else "Needed to control other apps",
+                            ready = state.accessibility.connected,
+                            actionLabel = "Enable",
+                            onAction = { dispatch(QuickCodeIntent.OpenAccessibilitySettings) },
+                        )
+                        Hairline()
+                        ReadinessRow(
+                            title = "Coding Runtime & Agent",
+                            subtitle = if (state.runtime.phase == BootstrapPhase.READY && openCodeReady) {
+                                "PRoot + OpenCode ready"
+                            } else {
+                                state.runtime.message
+                            },
+                            ready = state.runtime.phase == BootstrapPhase.READY && openCodeReady,
+                            actionLabel = "Agents",
+                            onAction = { dispatch(QuickCodeIntent.SelectTab(QuickCodeTab.AGENTS)) },
+                        )
+                        Hairline()
+                        ReadinessRow(
+                            title = "Google Live Voice",
+                            subtitle = if (state.agyHub.loggedIn) state.agyHub.email.ifBlank { "Google OAuth connected" } else "Sign in for Gemini Live Voice",
+                            ready = state.agyHub.loggedIn,
+                            actionLabel = "Sign In",
+                            onAction = {
+                                dispatch(QuickCodeIntent.StartGoogleLogin)
+                                dispatch(QuickCodeIntent.SelectTab(QuickCodeTab.VOICE))
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2B. Local Bridge: Shizuku (Zero-Wi-Fi) & Wireless ADB
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "LOCAL SHELL & ADB BRIDGE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = QuickCodeColors.InkMuted,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = QuickCodeCardDefaults.Shape,
+                    border = QuickCodeCardDefaults.Border,
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        ReadinessRow(
+                            title = "Shizuku (No-Wi-Fi Local)",
+                            subtitle = when {
+                                state.adbBridge.shizukuRunning -> "Binder active · Works without Wi-Fi or PC"
+                                state.adbBridge.shizukuInstalled -> "Installed · Open Shizuku to start service"
+                                else -> "Not installed · Accessibility fallback active"
+                            },
+                            ready = state.adbBridge.shizukuRunning,
+                            actionLabel = if (state.adbBridge.shizukuInstalled) "Open" else "Get",
+                            onAction = { dispatch(QuickCodeIntent.OpenShizukuApp) },
+                        )
+                        Hairline()
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = QuickCodeSpace.CardPad, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("VirtualDisplay", style = MaterialTheme.typography.titleSmall, color = QuickCodeColors.InkPrimary)
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (state.adbBridge.adbInstalled) QuickCodeColors.Accent else QuickCodeColors.Amber),
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Wireless ADB", style = MaterialTheme.typography.titleSmall, color = QuickCodeColors.InkPrimary)
                                 Text(
-                                    text = "${state.virtualScreen.statusText} • frames=${state.virtualScreen.frameCount}",
+                                    text = if (state.adbBridge.adbInstalled) {
+                                        state.adbBridge.adbOutput.ifBlank { "adb binary ready · Requires Wi-Fi / Hotspot" }
+                                    } else {
+                                        "Tap Connect to install adb or open Wireless Debugging"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = QuickCodeColors.Cyan,
+                                    color = QuickCodeColors.InkMuted,
+                                    maxLines = 1,
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    modifier = Modifier.height(36.dp),
-                                    onClick = { dispatch(QuickCodeIntent.CaptureVirtualScreenSnapshot) },
-                                ) { Text("Snap", maxLines = 1) }
-                                OutlinedButton(
-                                    modifier = Modifier.height(36.dp),
-                                    onClick = { dispatch(QuickCodeIntent.ToggleVirtualScreen(false)) },
-                                ) { Text("Stop", maxLines = 1) }
+                            OutlinedButton(
+                                modifier = Modifier.height(34.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                onClick = {
+                                    dispatch(QuickCodeIntent.RefreshAdbShizuku)
+                                    showAdbSheet = true
+                                },
+                            ) {
+                                Text("Connect", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                             }
-                        }
-                        val bmp = remember(state.virtualScreen.frameCount, state.vscreenSnapshotSeq) {
-                            gateway.latestVScreenBitmap()
-                        }
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = "vscreen frame",
-                                contentScale = ContentScale.FillWidth,
-                                modifier = Modifier.fillMaxWidth().height(200.dp),
-                            )
                         }
                     }
                 }
             }
         }
 
-        // 4. Inspected Screen Tree Nodes (when Accessibility tree is populated)
-        if (state.accessibility.nodes.isNotEmpty()) {
-            item {
+        // 3. Daily Life & Coding Routines (Apple Shortcuts Style)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    NodeFilter.entries.forEach { f ->
-                        FilterChip(
-                            selected = nodeFilter == f,
-                            onClick = { nodeFilter = f },
-                            label = { Text(f.label, maxLines = 1) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = QuickCodeColors.AccentDim,
-                                selectedLabelColor = QuickCodeColors.Accent,
-                            ),
-                        )
+                    Text(
+                        text = "DAILY & CODING ROUTINES",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = QuickCodeColors.InkMuted,
+                    )
+                    Surface(
+                        color = QuickCodeColors.AccentDim,
+                        border = BorderStroke(0.75.dp, QuickCodeColors.Accent.copy(alpha = 0.4f)),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable { showRoutineSheet = true },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = QuickCodeColors.Accent, modifier = Modifier.size(14.dp))
+                            Text("New", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.Accent)
+                        }
                     }
                 }
-            }
-            items(filteredNodes.take(20), key = { it.index }) { node ->
+
                 Surface(
                     color = QuickCodeColors.SurfaceCard,
-                    shape = QuickCodeCardDefaults.CompactShape,
+                    shape = QuickCodeCardDefaults.Shape,
                     border = QuickCodeCardDefaults.Border,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "#${node.index} ${node.label.ifBlank { node.className.substringAfterLast('.') }}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = QuickCodeColors.InkPrimary,
-                            )
-                            Text(
-                                text = "${node.bounds} • ${if (node.editable) "edit" else if (node.clickable) "tap" else "view"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = QuickCodeColors.InkMuted,
-                            )
-                        }
-                        if (node.editable && typeText.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction("type", index = node.index, text = typeText)) },
-                            ) { Text("Type") }
-                        } else if (node.clickable) {
-                            OutlinedButton(
-                                onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction("click", index = node.index)) },
-                            ) { Text("Tap") }
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        state.routines.forEachIndexed { idx, routine ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = QuickCodeSpace.CardPad, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = routine.category.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = QuickCodeColors.Cyan,
+                                        )
+                                        if (routine.lastRunAt.isNotBlank()) {
+                                            Text(
+                                                text = "· ${routine.lastRunAt}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = QuickCodeColors.InkMuted,
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = routine.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = QuickCodeColors.InkPrimary,
+                                    )
+                                    Text(
+                                        text = routine.prompt,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = QuickCodeColors.InkMuted,
+                                        maxLines = 2,
+                                    )
+                                }
+
+                                Surface(
+                                    color = QuickCodeColors.AccentDim,
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clickable { dispatch(QuickCodeIntent.RunRoutine(routine.id)) },
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Run Routine", tint = QuickCodeColors.Accent, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+
+                                if (!routine.id.startsWith("routine-")) {
+                                    IconButton(
+                                        modifier = Modifier.size(32.dp),
+                                        onClick = { dispatch(QuickCodeIntent.DeleteRoutine(routine.id)) },
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete Routine", tint = QuickCodeColors.InkMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            if (idx < state.routines.lastIndex) Hairline()
                         }
                     }
                 }
@@ -317,77 +429,43 @@ internal fun PhoneScreen(
         }
     }
 
-    // 5. Phone Actions & Diagnostics Bottom Sheet (•••)
-    if (showPhoneSheet) {
+    // App Launcher & Settings Sheet (•••)
+    if (showLaunchSheet) {
         ModalBottomSheet(
-            onDismissRequest = { showPhoneSheet = false },
+            onDismissRequest = { showLaunchSheet = false },
             containerColor = QuickCodeColors.SurfaceCard,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
-                    .padding(bottom = 24.dp),
+                    .padding(bottom = 24.dp)
+                    .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Phone Controls & Diagnostics", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
+                Text("App Launcher & Settings", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
                 Text(
-                    text = "Apps ${state.internalPhone.installedAppsCount} • Battery ${state.internalPhone.batteryPct}% • ${state.internalPhone.network} • ${state.internalPhone.resolution}",
+                    text = "Apps ${state.internalPhone.installedAppsCount} · Battery ${state.internalPhone.batteryPct}% · ${state.internalPhone.network}",
                     style = MaterialTheme.typography.bodySmall,
                     color = QuickCodeColors.Cyan,
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Floating Overlay Orb", style = MaterialTheme.typography.bodyMedium, color = QuickCodeColors.InkPrimary)
-                    Switch(
-                        checked = state.accessibility.connected && state.accessibility.overlayVisible,
-                        onCheckedChange = { dispatch(QuickCodeIntent.SetOverlayOrbEnabled(it)) },
-                    )
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (Build.VERSION.SDK_INT >= 33) {
-                        OutlinedButton(
-                            modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
-                            onClick = { dispatch(QuickCodeIntent.OpenAppInfoSettings) },
-                        ) { Text("App Info", maxLines = 1) }
-                    }
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
-                        onClick = { dispatch(QuickCodeIntent.OpenAccessibilitySettings) },
-                    ) { Text("Settings", maxLines = 1) }
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
-                        onClick = { dispatch(QuickCodeIntent.ToggleVirtualScreen(!state.virtualScreen.active)) },
-                    ) { Text(if (state.virtualScreen.active) "Stop vscreen" else "vscreen", maxLines = 1) }
-                }
-
-                if (state.accessibility.connected) {
+                if (state.internalPhone.quickApps.isNotEmpty()) {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        listOf("Back" to "back", "Home" to "home", "Recents" to "recents", "Scroll" to "scroll_down").forEach { (lbl, act) ->
-                            OutlinedButton(
-                                modifier = Modifier.height(36.dp),
-                                onClick = { dispatch(QuickCodeIntent.RunAccessibilityAction(act)) },
-                            ) { Text(lbl, maxLines = 1) }
+                        state.internalPhone.quickApps.take(8).forEach { label ->
+                            AssistChip(
+                                onClick = {
+                                    dispatch(QuickCodeIntent.LaunchAppByQuery(label))
+                                    showLaunchSheet = false
+                                },
+                                label = { Text(label, maxLines = 1) },
+                            )
                         }
                     }
-                    OutlinedTextField(
-                        value = typeText,
-                        onValueChange = { typeText = it },
-                        label = { Text("Text for Find->Type->Prove") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
                 }
-
-                HorizontalDivider(color = QuickCodeColors.SurfaceBorder)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -397,39 +475,201 @@ internal fun PhoneScreen(
                     OutlinedTextField(
                         value = appQuery,
                         onValueChange = { appQuery = it },
-                        label = { Text("Open app by name/package") },
+                        label = { Text("Open app by name or package") },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                     )
                     Button(
-                        modifier = Modifier.height(QuickCodeSpace.CompactControlH),
+                        modifier = Modifier.height(QuickCodeSpace.ControlH),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                         enabled = appQuery.isNotBlank(),
-                        onClick = { dispatch(QuickCodeIntent.LaunchAppByQuery(appQuery)) },
-                    ) { Text("Open") }
+                        onClick = {
+                            dispatch(QuickCodeIntent.LaunchAppByQuery(appQuery))
+                            appQuery = ""
+                            showLaunchSheet = false
+                        },
+                    ) { Text("Open", maxLines = 1) }
                 }
 
-                if (state.virtualScreen.active) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = vscreenUrl,
-                            onValueChange = { vscreenUrl = it },
-                            label = { Text("vscreen URL") },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                        )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (Build.VERSION.SDK_INT >= 33) {
                         OutlinedButton(
-                            modifier = Modifier.height(QuickCodeSpace.CompactControlH),
-                            onClick = { dispatch(QuickCodeIntent.NavigateVirtualScreen(vscreenUrl)) },
-                        ) { Text("Load") }
+                            modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            onClick = { dispatch(QuickCodeIntent.OpenAppInfoSettings) },
+                        ) { Text("App Info", maxLines = 1) }
                     }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        onClick = { dispatch(QuickCodeIntent.OpenAccessibilitySettings) },
+                    ) { Text("Accessibility Settings", maxLines = 1) }
                 }
-
-                Text("Last Proof: ${state.accessibility.lastProof}", style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted)
             }
         }
     }
+
+    // ADB & Shizuku Local Bridge Sheet
+    if (showAdbSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAdbSheet = false },
+            containerColor = QuickCodeColors.SurfaceCard,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
+                    .padding(bottom = 24.dp)
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("ADB & Shizuku Bridge", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
+                Text(
+                    text = "Android Wireless ADB requires Wi-Fi or Hotspot. Without Wi-Fi/PC, use Shizuku + QuickCode Accessibility.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QuickCodeColors.InkMuted,
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                        onClick = { dispatch(QuickCodeIntent.OpenWirelessDebugging) },
+                    ) { Text("Wireless Debug", maxLines = 1) }
+                    OutlinedButton(
+                        modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                        onClick = { dispatch(QuickCodeIntent.OpenShizukuApp) },
+                    ) { Text("Open Shizuku", maxLines = 1) }
+                }
+                if (!state.adbBridge.adbInstalled) {
+                    Button(
+                        modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.ControlH),
+                        enabled = state.runtime.phase == BootstrapPhase.READY && !state.adbBridge.busy,
+                        onClick = { dispatch(QuickCodeIntent.InstallAdbTools) },
+                    ) { Text(if (state.adbBridge.busy) "Installing adb…" else "Install ADB in PRoot") }
+                } else {
+                    OutlinedTextField(
+                        value = adbAddr,
+                        onValueChange = { adbAddr = it },
+                        label = { Text("host:port (e.g. 127.0.0.1:41235)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    OutlinedTextField(
+                        value = adbPairCode,
+                        onValueChange = { adbPairCode = it },
+                        label = { Text("Pairing code (leave empty for adb connect)") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                    Button(
+                        modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.ControlH),
+                        enabled = state.runtime.phase == BootstrapPhase.READY && !state.adbBridge.busy,
+                        onClick = { dispatch(QuickCodeIntent.RunAdbConnect(adbAddr, adbPairCode)) },
+                    ) { Text(if (adbPairCode.isNotBlank()) "Pair Device" else "Connect ADB") }
+                }
+                if (state.adbBridge.adbOutput.isNotBlank()) {
+                    Text(
+                        text = state.adbBridge.adbOutput,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = QuickCodeColors.Cyan,
+                    )
+                }
+            }
+        }
+    }
+
+    // Add Custom Routine Sheet
+    if (showRoutineSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showRoutineSheet = false },
+            containerColor = QuickCodeColors.SurfaceCard,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
+                    .padding(bottom = 24.dp)
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("New Daily or Coding Routine", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
+                OutlinedTextField(
+                    value = routineTitle,
+                    onValueChange = { routineTitle = it },
+                    label = { Text("Title (e.g. Evening Repo Check)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = routinePrompt,
+                    onValueChange = { routinePrompt = it },
+                    label = { Text("What should the agent do?") },
+                    modifier = Modifier.fillMaxWidth(),
+                    minLines = 3,
+                    maxLines = 5,
+                )
+                Button(
+                    modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.ControlH),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    enabled = routineTitle.isNotBlank() && routinePrompt.isNotBlank(),
+                    onClick = {
+                        dispatch(QuickCodeIntent.AddRoutine(routineTitle, routinePrompt))
+                        routineTitle = ""
+                        routinePrompt = ""
+                        showRoutineSheet = false
+                    },
+                ) {
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save Routine", maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadinessRow(
+    title: String,
+    subtitle: String,
+    ready: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = QuickCodeSpace.CardPad, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(if (ready) QuickCodeColors.Accent else QuickCodeColors.Amber),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = QuickCodeColors.InkPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted, maxLines = 1)
+        }
+        if (ready) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = "Ready", tint = QuickCodeColors.Cyan, modifier = Modifier.size(18.dp))
+        } else {
+            OutlinedButton(
+                modifier = Modifier.height(34.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                onClick = onAction,
+            ) {
+                Text(actionLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Hairline() {
+    HorizontalDivider(
+        color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.55f),
+        thickness = 0.5.dp,
+        modifier = Modifier.padding(horizontal = QuickCodeSpace.CardPad),
+    )
 }

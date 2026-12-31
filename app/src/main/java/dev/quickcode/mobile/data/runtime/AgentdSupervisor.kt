@@ -119,7 +119,9 @@ internal class AgentdSupervisor(
                 BufferedReader(InputStreamReader(spawned.output)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
-                        Log.d(TAG, "[agentd] $line")
+                        if (line.contains("error", ignoreCase = true) || line.contains("panic", ignoreCase = true) || line.contains("failed", ignoreCase = true)) {
+                            Log.w(TAG, "[agentd] $line")
+                        }
                         synchronized(recentLines) {
                             recentLines.add(line)
                             if (recentLines.size > 40) recentLines.removeAt(0)

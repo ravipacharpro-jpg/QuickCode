@@ -9,6 +9,9 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -26,18 +29,24 @@ internal class HostMcpBridgeServer(
     val token: String = ByteArray(24).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
     @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var workerPool: ExecutorService? = null
     @Volatile var port: Int = 0
         private set
 
     fun ensureStarted(): Int {
         if (serverSocket != null && port > 0) return port
         val ss = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val idx = AtomicInteger(0)
+        val pool = Executors.newFixedThreadPool(8) { r ->
+            Thread(r, "QuickCode-Bridge-${idx.incrementAndGet()}").apply { isDaemon = true }
+        }
         serverSocket = ss
+        workerPool = pool
         port = ss.localPort
         thread(isDaemon = true, name = "QuickCode-HostBridge") {
             while (!ss.isClosed) {
                 val sock = runCatching { ss.accept() }.getOrNull() ?: break
-                thread(isDaemon = true) { handleClient(sock) }
+                runCatching { pool.execute { handleClient(sock) } }.onFailure { runCatching { sock.close() } }
             }
         }
         return port
@@ -45,6 +54,8 @@ internal class HostMcpBridgeServer(
 
     fun stop() {
         runCatching { serverSocket?.close() }
+        runCatching { workerPool?.shutdownNow() }
+        workerPool = null
         serverSocket = null
         port = 0
     }
@@ -70,7 +81,11 @@ internal class HostMcpBridgeServer(
 
                 val contentLen = lines.firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
                     ?.substringAfter(":")?.trim()?.toIntOrNull() ?: 0
-                val bodyBytes = ByteArray(contentLen.coerceIn(0, 2 * 1024 * 1024))
+                if (contentLen < 0 || contentLen > 2 * 1024 * 1024) {
+                    writeResponse(s, 413, JSONObject().put("error", "payload too large").toString())
+                    return
+                }
+                val bodyBytes = ByteArray(contentLen)
                 var off = 0
                 while (off < bodyBytes.size) {
                     val n = inp.read(bodyBytes, off, bodyBytes.size - off)
@@ -78,7 +93,12 @@ internal class HostMcpBridgeServer(
                     off += n
                 }
                 val body = if (method == "POST" && bodyBytes.isNotEmpty()) {
-                    runCatching { JSONObject(String(bodyBytes, Charsets.UTF_8)) }.getOrDefault(JSONObject())
+                    try {
+                        JSONObject(String(bodyBytes, Charsets.UTF_8))
+                    } catch (_: Throwable) {
+                        writeResponse(s, 400, JSONObject().put("error", "invalid json body").toString())
+                        return
+                    }
                 } else {
                     JSONObject()
                 }
@@ -203,7 +223,7 @@ internal class HostMcpBridgeServer(
     private fun readHeaderBlock(inp: BufferedInputStream): String? {
         val baos = ByteArrayOutputStream()
         var state = 0
-        while (true) {
+        while (baos.size() < 16 * 1024) {
             val b = inp.read()
             if (b < 0) return null
             baos.write(b)
@@ -214,7 +234,7 @@ internal class HostMcpBridgeServer(
                 else -> 0
             }
         }
-        return baos.toString("ISO-8859-1")
+        return if (state == 3) baos.toString("ISO-8859-1") else null
     }
 
     private fun writeResponse(s: Socket, code: Int, jsonBody: String) {

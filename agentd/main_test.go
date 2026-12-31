@@ -71,7 +71,7 @@ func TestDaemonRoutesAndAuth(t *testing.T) {
 	if err := hub.WriteMCPConfigs(); err != nil {
 		t.Fatalf("WriteMCPConfigs: %v", err)
 	}
-	ocReq := httptest.NewRequest(http.MethodPost, "/api/opencode/config", bytes.NewBufferString(`{"model":"opencode/deepseek-v4.1-flash-free"}`))
+	ocReq := httptest.NewRequest(http.MethodPost, "/api/opencode/config", bytes.NewBufferString(`{"model":"opencode/deepseek-v4.1-flash-free","mode":"plan","custom_provider":"openrouter","custom_api_key":"sk-or-v1-1234567890"}`))
 	ocReq.Header.Set("Authorization", "Bearer tok-123")
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, ocReq)
@@ -79,14 +79,29 @@ func TestDaemonRoutesAndAuth(t *testing.T) {
 		t.Fatalf("expected 200 on /api/opencode/config, got %d: %s", rec.Code, rec.Body.String())
 	}
 	var ocRes struct {
-		ActiveModel   string   `json:"active_model"`
-		McpConfigured bool     `json:"mcp_configured"`
-		Models        []string `json:"models"`
+		ActiveModel    string   `json:"active_model"`
+		Mode           string   `json:"mode"`
+		McpConfigured  bool     `json:"mcp_configured"`
+		HasCustomKey   bool     `json:"has_custom_key"`
+		APIKeyHint     string   `json:"api_key_hint"`
+		Models         []string `json:"models"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &ocRes); err != nil {
 		t.Fatalf("decode opencode config: %v", err)
 	}
-	if ocRes.ActiveModel != "opencode/deepseek-v4.1-flash-free" || !ocRes.McpConfigured || len(ocRes.Models) < 5 {
-		t.Fatalf("unexpected opencode config: %+v", ocRes)
+	if ocRes.ActiveModel != "opencode/deepseek-v4.1-flash-free" || ocRes.Mode != "plan" || !ocRes.HasCustomKey || strings.Contains(rec.Body.String(), "1234567890") || !ocRes.McpConfigured || len(ocRes.Models) < 5 {
+		t.Fatalf("unexpected opencode config: %+v body=%s", ocRes, rec.Body.String())
+	}
+
+	// Antigravity config route
+	agyReq := httptest.NewRequest(http.MethodPost, "/api/agy/config", bytes.NewBufferString(`{"model":"gemini-2.5-pro","mode":"plan","voice_name":"Kore"}`))
+	agyReq.Header.Set("Authorization", "Bearer tok-123")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, agyReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/agy/config, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"gemini-2.5-pro"`) || !strings.Contains(rec.Body.String(), `"Kore"`) {
+		t.Fatalf("unexpected agy config response: %s", rec.Body.String())
 	}
 }

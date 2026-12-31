@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
@@ -41,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.domain.AgentCatalogItem
 import dev.quickcode.mobile.domain.AgentKind
@@ -109,10 +112,14 @@ internal fun AgentsScreen(
         items(state.catalog, key = { it.kind.id }) { item ->
             val statusText = when {
                 item.installing -> "Installing (${item.installStage})…"
-                item.kind == AgentKind.OPENCODE && item.installed ->
-                    "No API key • ${shortModelName(state.openCode.activeModel)}"
-                item.kind == AgentKind.ANTIGRAVITY && item.installed ->
-                    if (state.agyHub.loggedIn) "Signed in • Live Voice ready" else "Installed • Sign in for Voice"
+                item.kind == AgentKind.OPENCODE && item.installed -> {
+                    val keyTag = if (state.openCode.hasCustomKey) state.openCode.customProvider else "Free"
+                    "${state.openCode.mode.replaceFirstChar { it.uppercase() }} • $keyTag • ${shortModelName(state.openCode.activeModel)}"
+                }
+                item.kind == AgentKind.ANTIGRAVITY && item.installed -> {
+                    val auth = if (state.agyHub.loggedIn) "Signed in" else "Sign in for Voice"
+                    "$auth • ${state.agyConfig.mode} • ${state.agyConfig.voiceName}"
+                }
                 item.installed -> item.version.ifBlank { "Installed" }
                 else -> item.kind.subtitle
             }
@@ -152,7 +159,8 @@ internal fun AgentsScreen(
                         if (runtimeReady) {
                             if (item.installed) {
                                 Button(
-                                    modifier = Modifier.height(38.dp),
+                                    modifier = Modifier.height(QuickCodeSpace.CompactControlH),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                     onClick = {
                                         dispatch(QuickCodeIntent.SelectAgent(item.kind))
                                         dispatch(QuickCodeIntent.SelectTab(QuickCodeTab.VOICE))
@@ -162,7 +170,8 @@ internal fun AgentsScreen(
                                 }
                             } else {
                                 OutlinedButton(
-                                    modifier = Modifier.height(38.dp),
+                                    modifier = Modifier.height(QuickCodeSpace.CompactControlH),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                     enabled = !item.installing,
                                     onClick = { dispatch(QuickCodeIntent.InstallAgent(item.kind)) },
                                 ) {
@@ -211,7 +220,8 @@ internal fun AgentsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
-                    .padding(bottom = 24.dp),
+                    .padding(bottom = 24.dp)
+                    .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("Universal MCP Bridge", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
@@ -261,8 +271,10 @@ private fun AgentDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 24.dp)
+                .imePadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -289,7 +301,26 @@ private fun AgentDetailSheet(
 
             if (item.kind == AgentKind.OPENCODE && item.installed) {
                 var ollamaInput by remember(state.openCode.ollamaUrl) { mutableStateOf(state.openCode.ollamaUrl) }
-                Text("Free Models (No API Key)", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.InkPrimary)
+                var customProv by remember(state.openCode.customProvider) { mutableStateOf(state.openCode.customProvider.ifBlank { "openrouter" }) }
+                var customUrl by remember(state.openCode.customBaseUrl) { mutableStateOf(state.openCode.customBaseUrl) }
+                var customKey by remember { mutableStateOf("") }
+
+                Text("Mode (Build / Plan)", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.InkPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("build" to "Build", "plan" to "Plan").forEach { (id, label) ->
+                        FilterChip(
+                            selected = state.openCode.mode == id,
+                            onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(state.openCode.activeModel, ollamaInput, mode = id)) },
+                            label = { Text(label, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = QuickCodeColors.AccentDim,
+                                selectedLabelColor = QuickCodeColors.Accent,
+                            ),
+                        )
+                    }
+                }
+
+                Text("Models (Free + Local)", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.InkPrimary)
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -297,7 +328,7 @@ private fun AgentDetailSheet(
                     state.openCode.models.take(8).forEach { modelId ->
                         FilterChip(
                             selected = state.openCode.activeModel == modelId,
-                            onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(modelId, ollamaInput)) },
+                            onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(modelId, ollamaInput, mode = state.openCode.mode)) },
                             label = { Text(modelId.removePrefix("opencode/"), style = MaterialTheme.typography.labelSmall, maxLines = 1) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = QuickCodeColors.AccentDim,
@@ -306,6 +337,79 @@ private fun AgentDetailSheet(
                         )
                     }
                 }
+
+                Text(
+                    text = if (state.openCode.hasCustomKey) {
+                        "Custom API Key (${state.openCode.customProvider}: ${state.openCode.apiKeyHint})"
+                    } else {
+                        "Custom API Key (Optional)"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = QuickCodeColors.InkPrimary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("openrouter", "openai", "anthropic", "google", "deepseek", "custom").forEach { prov ->
+                        FilterChip(
+                            selected = customProv == prov,
+                            onClick = { customProv = prov },
+                            label = { Text(prov, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = QuickCodeColors.AccentDim,
+                                selectedLabelColor = QuickCodeColors.Accent,
+                            ),
+                        )
+                    }
+                }
+                if (customProv == "custom") {
+                    OutlinedTextField(
+                        value = customUrl,
+                        onValueChange = { customUrl = it },
+                        label = { Text("Custom OpenAI Base URL") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = customKey,
+                        onValueChange = { customKey = it },
+                        label = { Text("API Key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                    )
+                    Button(
+                        modifier = Modifier.height(44.dp),
+                        enabled = customKey.isNotBlank(),
+                        onClick = {
+                            dispatch(
+                                QuickCodeIntent.ConfigureOpenCode(
+                                    model = state.openCode.activeModel,
+                                    ollamaUrl = ollamaInput,
+                                    mode = state.openCode.mode,
+                                    customProvider = customProv,
+                                    customBaseUrl = customUrl,
+                                    customApiKey = customKey,
+                                ),
+                            )
+                            customKey = ""
+                        },
+                    ) { Text("Save") }
+                    if (state.openCode.hasCustomKey) {
+                        OutlinedButton(
+                            modifier = Modifier.height(44.dp),
+                            onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(state.openCode.activeModel, clearCustomKey = true)) },
+                        ) { Text("Clear") }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -320,7 +424,7 @@ private fun AgentDetailSheet(
                     )
                     OutlinedButton(
                         modifier = Modifier.height(44.dp),
-                        onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(state.openCode.activeModel, ollamaInput)) },
+                        onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(state.openCode.activeModel, ollamaInput, mode = state.openCode.mode)) },
                     ) {
                         Text("Sync")
                     }
@@ -334,6 +438,60 @@ private fun AgentDetailSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = QuickCodeColors.InkMuted,
                 )
+            }
+
+            if (item.kind == AgentKind.ANTIGRAVITY && item.installed) {
+                Text("Execution Mode", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.InkPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    state.agyConfig.availableModes.forEach { m ->
+                        FilterChip(
+                            selected = state.agyConfig.mode == m,
+                            onClick = { dispatch(QuickCodeIntent.ConfigureAgy(state.agyConfig.model, m, state.agyConfig.voiceName)) },
+                            label = { Text(m, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = QuickCodeColors.AccentDim,
+                                selectedLabelColor = QuickCodeColors.Accent,
+                            ),
+                        )
+                    }
+                }
+                Text("Model Override", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.InkPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    state.agyConfig.availableModels.forEach { m ->
+                        FilterChip(
+                            selected = state.agyConfig.model == m,
+                            onClick = { dispatch(QuickCodeIntent.ConfigureAgy(m, state.agyConfig.mode, state.agyConfig.voiceName)) },
+                            label = { Text(m.ifBlank { "Auto" }, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = QuickCodeColors.AccentDim,
+                                selectedLabelColor = QuickCodeColors.Accent,
+                            ),
+                        )
+                    }
+                }
+                Text("Live Voice Preset", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.InkPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    state.agyConfig.availableVoices.forEach { v ->
+                        FilterChip(
+                            selected = state.agyConfig.voiceName == v,
+                            onClick = { dispatch(QuickCodeIntent.ConfigureAgy(state.agyConfig.model, state.agyConfig.mode, v)) },
+                            label = { Text(v, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = QuickCodeColors.AccentDim,
+                                selectedLabelColor = QuickCodeColors.Accent,
+                            ),
+                        )
+                    }
+                }
             }
 
             if (item.installLog.isNotBlank()) {

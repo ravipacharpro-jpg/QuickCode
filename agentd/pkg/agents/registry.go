@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -86,6 +87,7 @@ type CLIRunner struct {
 	Binary    string
 	HomeDir   string
 	BuildArgs func(workspace, prompt string) []string
+	ExtraEnv  func() []string
 }
 
 func (c *CLIRunner) Resolve() string {
@@ -103,6 +105,9 @@ func (c *CLIRunner) Run(ctx context.Context, workspace, prompt string) (string, 
 	cmd := exec.CommandContext(ctx, bin, c.BuildArgs(workspace, prompt)...)
 	cmd.Dir = workspace
 	cmd.Env = BuildRuntimeEnv(c.HomeDir)
+	if c.ExtraEnv != nil {
+		cmd.Env = append(cmd.Env, c.ExtraEnv()...)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var outBuf, errBuf cappedBuffer
 	outBuf.limit = 512 << 10
@@ -328,10 +333,22 @@ func NewDefaultRegistry(homeDir, agyBin, openCodeBin, claudeBin, codexBin, dshBi
 		KindDSH:         pick(dshBin, "dsh"),
 	}
 	r.bins = bins
-	_ = r.Register(KindAntigravity, &CLIRunner{Binary: bins[KindAntigravity], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"-p", p, "--output-format", "text"} }})
-	_ = r.Register(KindOpenCode, &CLIRunner{Binary: bins[KindOpenCode], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string {
-		return []string{"run", "--standalone", "--auto", "--model", r.SelectedOpenCodeModel(), p}
+	_ = r.Register(KindAntigravity, &CLIRunner{Binary: bins[KindAntigravity], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string {
+		st := r.GetAgyStatus()
+		args := []string{"-p", p, "--output-format", "text", "--mode", st.Mode}
+		if st.Model != "" {
+			args = append(args, "--model", st.Model)
+		}
+		return args
 	}})
+	_ = r.Register(KindOpenCode, &CLIRunner{
+		Binary:  bins[KindOpenCode],
+		HomeDir: r.homeDir,
+		BuildArgs: func(_, p string) []string {
+			return []string{"run", "--standalone", "--auto", "--agent", r.SelectedOpenCodeMode(), "--model", r.SelectedOpenCodeModel(), p}
+		},
+		ExtraEnv: r.SelectedOpenCodeEnv,
+	})
 	_ = r.Register(KindClaude, &CLIRunner{Binary: bins[KindClaude], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"-p", p, "--output-format", "text"} }})
 	_ = r.Register(KindCodex, &CLIRunner{Binary: bins[KindCodex], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"exec", p} }})
 	_ = r.Register(KindDSH, &CLIRunner{Binary: bins[KindDSH], HomeDir: r.homeDir, BuildArgs: func(_, p string) []string { return []string{"run", p} }})
@@ -505,7 +522,7 @@ func (r *Registry) Delegate(kind Kind, workspace, prompt string) (*Task, error) 
 	}
 	r.seq++
 	now := time.Now().UTC()
-	id := fmt.Sprintf("%s-%d", kind, r.seq)
+	id := fmt.Sprintf("%s-%d-%d", kind, now.UnixMilli(), r.seq)
 	task := &Task{
 		ID:        id,
 		Agent:     kind,
@@ -518,6 +535,7 @@ func (r *Registry) Delegate(kind Kind, workspace, prompt string) (*Task, error) 
 	ctx, cancel := context.WithCancel(context.Background())
 	r.tasks[id] = task
 	r.cancels[id] = cancel
+	r.pruneFinishedTasksLocked(64)
 	r.mu.Unlock()
 
 	go func() {
@@ -583,6 +601,26 @@ func (r *Registry) Stop(id string) bool {
 		t.UpdatedAt = time.Now().UTC()
 	}
 	return true
+}
+
+func (r *Registry) pruneFinishedTasksLocked(maxTasks int) {
+	if len(r.tasks) <= maxTasks {
+		return
+	}
+	var finished []*Task
+	for _, t := range r.tasks {
+		if t.Status != StatusRunning {
+			finished = append(finished, t)
+		}
+	}
+	sort.Slice(finished, func(i, j int) bool {
+		return finished[i].UpdatedAt.Before(finished[j].UpdatedAt)
+	})
+	excess := len(r.tasks) - maxTasks
+	for i := 0; i < excess && i < len(finished); i++ {
+		delete(r.tasks, finished[i].ID)
+		delete(r.cancels, finished[i].ID)
+	}
 }
 
 func (r *Registry) StopAll() {

@@ -17,9 +17,12 @@ class QuickCodeVoicePersonaTest {
                 foregroundAppPackage = "com.android.chrome",
                 activeTab = "Chat",
                 activeAgentTitle = "OpenCode",
+                usableAgentIds = listOf("opencode", "antigravity"),
+                installedAgentsSummary = "opencode (no-key ready), antigravity (Google OAuth ready)",
                 openCodeNoKeyReady = true,
                 openCodeModel = "opencode/deepseek-v4.1-flash-free",
                 accessibilityEnabled = true,
+                screenElementsSummary = "#0 Search [edit @300,150] | #1 Go [tap @600,150]",
                 audioRoute = "Speaker",
                 agyLoggedIn = true,
                 daemonHealthy = true,
@@ -38,6 +41,9 @@ class QuickCodeVoicePersonaTest {
         assertTrue(instructions.contains("CAN ("))
         assertTrue(instructions.contains("CANNOT ("))
         assertTrue(instructions.contains("opencode/deepseek-v4.1-flash-free"))
+        assertTrue(instructions.contains("Usable worker agents"))
+        assertTrue(instructions.contains("DELEGATE_TASK"))
+        assertTrue(instructions.contains("Live screen elements: #0 Search [edit @300,150]"))
 
         assertFalse(instructions.contains("Docs", ignoreCase = true))
         assertFalse(instructions.contains("Sheets", ignoreCase = true))

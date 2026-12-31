@@ -283,7 +283,6 @@ internal class QuickCodeVoiceEngine(context: Context) {
         val ok = ws.send(frame.toByteString())
         if (ok) {
             lastPersonaSent = personaInstructions
-            Log.i(TAG, "Setup refresh sent (bytes=${frame.size})")
         }
         return ok
     }

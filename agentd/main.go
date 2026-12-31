@@ -221,15 +221,39 @@ func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, inst *i
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		var body agents.OpenCodeConfigParams
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		st, err := reg.ConfigureOpenCode(body)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error(), "status": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	})
+
+	// Antigravity (agy) model / execution mode / Live Voice preset config
+	mux.HandleFunc("/api/agy/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, reg.GetAgyStatus())
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		var body struct {
 			Model     string `json:"model"`
-			OllamaURL string `json:"ollama_url"`
+			Mode      string `json:"mode"`
+			VoiceName string `json:"voice_name"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		st, err := reg.ConfigureOpenCode(body.Model, body.OllamaURL)
+		st, err := reg.ConfigureAgy(body.Model, body.Mode, body.VoiceName)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error(), "status": st})
 			return

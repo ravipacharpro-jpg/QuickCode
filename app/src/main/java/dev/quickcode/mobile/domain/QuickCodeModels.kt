@@ -1,9 +1,6 @@
 package dev.quickcode.mobile.domain
 
-import dev.quickcode.mobile.data.browser.BrowserUiState
 import dev.quickcode.mobile.data.phone.AccessibilityRuntimeState
-import dev.quickcode.mobile.data.phone.VirtualScreenState
-import dev.quickcode.mobile.data.studio.PtyTerminalState
 import dev.quickcode.mobile.data.studio.WorkspaceFileEntry
 import dev.quickcode.mobile.data.studio.WorkspaceGitStatus
 
@@ -17,9 +14,28 @@ enum class QuickCodeTab(val label: String) {
 enum class StudioSection(val label: String) {
     FILES("Files"),
     GIT("Git"),
-    CHANNELS("Channels"),
-    PTY("Console"),
 }
+
+enum class AttachmentKind(val label: String) {
+    IMAGE("Image"),
+    FILE("File"),
+    SHARED_TEXT("Shared"),
+}
+
+data class AttachmentUi(
+    val id: String,
+    val label: String,
+    val contentOrUri: String,
+    val kind: AttachmentKind,
+)
+
+data class RoutineUi(
+    val id: String,
+    val title: String,
+    val prompt: String,
+    val category: String = "Daily",
+    val lastRunAt: String = "",
+)
 
 enum class AgentKind(val id: String, val title: String, val subtitle: String) {
     ANTIGRAVITY("antigravity", "Antigravity (agy)", "Google OAuth + jetski-voice-proto Live Hub"),
@@ -30,6 +46,12 @@ enum class AgentKind(val id: String, val title: String, val subtitle: String) {
 }
 
 enum class VoicePhase { IDLE, CONNECTING, LISTENING, THINKING, SPEAKING, INTERRUPTED }
+
+enum class ChatTextSize(val id: String, val label: String, val sp: Float, val lineHeightSp: Float) {
+    COMPACT("compact", "Compact", 12.5f, 17.5f),
+    DEFAULT("default", "Default", 13.5f, 19.0f),
+    LARGE("large", "Large", 15.5f, 22.0f),
+}
 
 enum class AudioOutputRoute(val label: String) {
     SPEAKER("Speaker"),
@@ -88,6 +110,7 @@ data class AgentCatalogItem(
 data class OpenCodeUiState(
     val noKeyReady: Boolean = false,
     val activeModel: String = "opencode/big-pickle",
+    val mode: String = "build",
     val mcpConfigured: Boolean = false,
     val ollamaUrl: String = "http://127.0.0.1:11434",
     val ollamaModels: List<String> = emptyList(),
@@ -97,6 +120,27 @@ data class OpenCodeUiState(
         "opencode/mimo-v2.6-flash-free",
         "opencode/nemotron-3.5-lightning-free",
     ),
+    val customProvider: String = "openrouter",
+    val customBaseUrl: String = "",
+    val hasCustomKey: Boolean = false,
+    val apiKeyHint: String = "",
+)
+
+data class AgyConfigUiState(
+    val model: String = "",
+    val mode: String = "auto",
+    val voiceName: String = "Fola",
+    val availableModels: List<String> = listOf("", "gemini-2.5-pro", "gemini-2.5-flash"),
+    val availableModes: List<String> = listOf("auto", "accept-edits", "plan"),
+    val availableVoices: List<String> = listOf("Fola", "Kore", "Aoede", "Puck", "Charon", "Fenrir"),
+)
+
+data class AdbBridgeUiState(
+    val shizukuInstalled: Boolean = false,
+    val shizukuRunning: Boolean = false,
+    val adbInstalled: Boolean = false,
+    val adbOutput: String = "",
+    val busy: Boolean = false,
 )
 
 enum class ChatRole { USER, ASSISTANT }
@@ -126,18 +170,6 @@ data class McpToolUi(
     val description: String,
 )
 
-data class WorkedToolCard(
-    val id: String,
-    val title: String,
-    val toolName: String,
-    val status: String,
-    val elapsedMs: Long,
-    val detail: String,
-    val timestamp: String = "",
-    val linkedTaskId: String? = null,
-    val expanded: Boolean = false,
-)
-
 data class InternalPhoneUiState(
     val installedAppsCount: Int = 0,
     val batteryPct: Int = -1,
@@ -147,30 +179,16 @@ data class InternalPhoneUiState(
     val quickApps: List<String> = emptyList(),
 )
 
-data class ChannelDeliveryUi(
-    val channel: String,
-    val text: String,
-    val delivered: Boolean,
-    val error: String,
-)
-
-data class ChannelBridgeUiState(
-    val telegramConfigured: Boolean = false,
-    val telegramChatId: String = "",
-    val webhookConfigured: Boolean = false,
-    val webhookUrl: String = "",
-    val recentCount: Int = 0,
-    val lastStatus: String = "",
-    val history: List<ChannelDeliveryUi> = emptyList(),
-)
-
 internal data class QuickCodeSnapshot(
     val tab: QuickCodeTab = QuickCodeTab.VOICE,
     val studioSection: StudioSection = StudioSection.FILES,
     val selectedAgent: AgentKind = AgentKind.OPENCODE,
     val runtime: RuntimeStatusUi = RuntimeStatusUi(),
     val agyHub: AgyHubUiState = AgyHubUiState(),
+    val agyConfig: AgyConfigUiState = AgyConfigUiState(),
     val openCode: OpenCodeUiState = OpenCodeUiState(),
+    val chatTextSize: ChatTextSize = ChatTextSize.DEFAULT,
+    val adbBridge: AdbBridgeUiState = AdbBridgeUiState(),
     val voicePhase: VoicePhase = VoicePhase.IDLE,
     val voiceStatusText: String = "Ready",
     val audioRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
@@ -180,15 +198,13 @@ internal data class QuickCodeSnapshot(
     val catalog: List<AgentCatalogItem> = AgentKind.entries.map { AgentCatalogItem(kind = it) },
     val tasks: List<DelegatedTaskUi> = emptyList(),
     val mcpTools: List<McpToolUi> = emptyList(),
-    val workedCards: List<WorkedToolCard> = emptyList(),
     val chatMessages: List<ChatMessageUi> = emptyList(),
-    val voiceConsoleExpanded: Boolean = false,
     val internalPhone: InternalPhoneUiState = InternalPhoneUiState(),
     val accessibility: AccessibilityRuntimeState = AccessibilityRuntimeState(),
-    val virtualScreen: VirtualScreenState = VirtualScreenState(),
-    val vscreenSnapshotSeq: Long = 0L,
-    val browser: BrowserUiState = BrowserUiState(),
-    val pty: PtyTerminalState = PtyTerminalState(),
+    val micGranted: Boolean = false,
+    val notificationsGranted: Boolean = false,
+    val pendingAttachments: List<AttachmentUi> = emptyList(),
+    val routines: List<RoutineUi> = emptyList(),
     val currentDir: String = "",
     val files: List<WorkspaceFileEntry> = emptyList(),
     val openFilePath: String = "",
@@ -196,7 +212,6 @@ internal data class QuickCodeSnapshot(
     val fileStatus: String = "",
     val git: WorkspaceGitStatus = WorkspaceGitStatus(),
     val gitDiffText: String = "",
-    val channels: ChannelBridgeUiState = ChannelBridgeUiState(),
 )
 
 sealed interface QuickCodeIntent {
@@ -206,7 +221,17 @@ sealed interface QuickCodeIntent {
     data object RetryBootstrap : QuickCodeIntent
     data object StartAgyInstall : QuickCodeIntent
     data class InstallAgent(val agent: AgentKind) : QuickCodeIntent
-    data class ConfigureOpenCode(val model: String, val ollamaUrl: String = "") : QuickCodeIntent
+    data class SetChatTextSize(val size: ChatTextSize) : QuickCodeIntent
+    data class ConfigureOpenCode(
+        val model: String,
+        val ollamaUrl: String = "",
+        val mode: String = "",
+        val customProvider: String = "",
+        val customBaseUrl: String = "",
+        val customApiKey: String = "",
+        val clearCustomKey: Boolean = false,
+    ) : QuickCodeIntent
+    data class ConfigureAgy(val model: String = "", val mode: String = "", val voiceName: String = "") : QuickCodeIntent
     data object StartGoogleLogin : QuickCodeIntent
     data object ReopenGoogleLoginUrl : QuickCodeIntent
     data class SubmitGoogleAuthInput(val input: String) : QuickCodeIntent
@@ -220,13 +245,11 @@ sealed interface QuickCodeIntent {
     data class SelectAudioRoute(val route: AudioOutputRoute) : QuickCodeIntent
     data class SendVoiceOrAgentPrompt(val prompt: String) : QuickCodeIntent
     data class StopTask(val taskId: String) : QuickCodeIntent
-    data class ToggleWorkedCard(val id: String) : QuickCodeIntent
-    data class SetVoiceConsoleExpanded(val expanded: Boolean) : QuickCodeIntent
     data class TestAgent(val agent: AgentKind) : QuickCodeIntent
     data object ClearChat : QuickCodeIntent
     data object RefreshAll : QuickCodeIntent
 
-    // Phase 2 Phone Automation + VirtualDisplay + Browser CDP
+    // Phase 2 Phone Automation
     data class LaunchAppByQuery(val query: String) : QuickCodeIntent
     data object OpenAccessibilitySettings : QuickCodeIntent
     data object OpenAppInfoSettings : QuickCodeIntent
@@ -239,15 +262,8 @@ sealed interface QuickCodeIntent {
         val query: String? = null,
         val text: String? = null,
     ) : QuickCodeIntent
-    data class ToggleVirtualScreen(val enabled: Boolean) : QuickCodeIntent
-    data class NavigateVirtualScreen(val url: String) : QuickCodeIntent
-    data object CaptureVirtualScreenSnapshot : QuickCodeIntent
 
-    // Phase 3 PTY, Files, Git, Channels
-    data object StartPtySession : QuickCodeIntent
-    data class SendPtyInput(val line: String) : QuickCodeIntent
-    data object SendPtyCtrlC : QuickCodeIntent
-    data object StopPtySession : QuickCodeIntent
+    // Phase 3 Files, Git, Attachments & Daily Routines
     data class ListDirectory(val relPath: String) : QuickCodeIntent
     data class OpenWorkspaceFile(val relPath: String) : QuickCodeIntent
     data class SaveWorkspaceFile(val relPath: String, val content: String) : QuickCodeIntent
@@ -256,6 +272,19 @@ sealed interface QuickCodeIntent {
     data object GitInit : QuickCodeIntent
     data class GitCommitAll(val message: String) : QuickCodeIntent
     data object GitLoadDiff : QuickCodeIntent
-    data class SaveChannelConfig(val botToken: String, val chatId: String, val webhookUrl: String) : QuickCodeIntent
-    data class SendChannelTest(val channel: String, val text: String) : QuickCodeIntent
+    data class GitSaveRemote(val remoteUrl: String, val userName: String = "", val userEmail: String = "", val token: String = "") : QuickCodeIntent
+    data object GitPull : QuickCodeIntent
+    data object GitPush : QuickCodeIntent
+    data object OpenGitHubTokenPage : QuickCodeIntent
+    data object RefreshAdbShizuku : QuickCodeIntent
+    data object OpenShizukuApp : QuickCodeIntent
+    data object OpenWirelessDebugging : QuickCodeIntent
+    data class RunAdbConnect(val address: String, val pairCode: String = "") : QuickCodeIntent
+    data object InstallAdbTools : QuickCodeIntent
+    data class AddAttachment(val label: String, val contentOrUri: String, val kind: AttachmentKind) : QuickCodeIntent
+    data class RemoveAttachment(val id: String) : QuickCodeIntent
+    data class RunRoutine(val routineId: String) : QuickCodeIntent
+    data class AddRoutine(val title: String, val prompt: String, val category: String = "Daily") : QuickCodeIntent
+    data class DeleteRoutine(val routineId: String) : QuickCodeIntent
+    data class UpdatePermissions(val micGranted: Boolean, val notificationsGranted: Boolean) : QuickCodeIntent
 }

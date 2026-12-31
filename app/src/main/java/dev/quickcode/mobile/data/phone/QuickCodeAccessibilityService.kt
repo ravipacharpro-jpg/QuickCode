@@ -48,6 +48,15 @@ class QuickCodeAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val snapshotTick = AtomicLong(0L)
+    private val autoRefreshScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var lastAutoRefreshMs: Long = 0L
+    private val autoRefreshRunnable = Runnable {
+        autoRefreshScheduled.set(false)
+        if (!_state.value.inSelfApp) {
+            lastAutoRefreshMs = SystemClock.uptimeMillis()
+            refreshTreeInternal()
+        }
+    }
 
     @Volatile internal var imeSessionId: Long = 0L
         private set
@@ -85,11 +94,18 @@ class QuickCodeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        _state.value = _state.value.copy(connected = true, lastProof = "Accessibility connected")
+        val rootPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        val insideSelf = _state.value.inSelfApp || rootPkg == packageName
+        _state.value = _state.value.copy(
+            connected = true,
+            inSelfApp = insideSelf,
+            overlayVisible = overlayEnabledPref,
+            lastProof = "Accessibility connected",
+        )
         mainHandler.post {
             if (overlayHost == null) {
                 overlayHost = QuickCodeOverlayHost(this).also { host ->
-                    host.setForegroundSuppressed(_state.value.inSelfApp)
+                    host.setForegroundSuppressed(insideSelf)
                     if (overlayEnabledPref) host.showOrb()
                 }
             }
@@ -111,9 +127,24 @@ class QuickCodeAccessibilityService : AccessibilityService() {
                 } else {
                     _state.value.copy(inSelfApp = false, foregroundPackage = pkg)
                 }
+                if (!insideSelf) scheduleAutoRefresh(180L)
+            }
+        } else if (
+            event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            !_state.value.inSelfApp
+        ) {
+            val now = SystemClock.uptimeMillis()
+            if (now - lastAutoRefreshMs >= 750L) {
+                scheduleAutoRefresh(350L)
             }
         }
         snapshotTick.incrementAndGet()
+    }
+
+    private fun scheduleAutoRefresh(delayMs: Long) {
+        if (autoRefreshScheduled.compareAndSet(false, true)) {
+            mainHandler.postDelayed(autoRefreshRunnable, delayMs)
+        }
     }
 
     private fun isTransientSystemOrImePackage(pkg: String): Boolean =
@@ -127,6 +158,8 @@ class QuickCodeAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        mainHandler.removeCallbacks(autoRefreshRunnable)
+        autoRefreshScheduled.set(false)
         overlayHost?.hideAll()
         overlayHost = null
         if (instance === this) instance = null
@@ -235,12 +268,31 @@ class QuickCodeAccessibilityService : AccessibilityService() {
             return if (ok) Result.success(msg) else Result.failure(IllegalStateException(msg))
         }
 
+        if (action.equals("tap_xy", true)) {
+            val parts = query.orEmpty().split(',')
+            val x = parts.getOrNull(0)?.trim()?.toFloatOrNull()
+            val y = parts.getOrNull(1)?.trim()?.toFloatOrNull()
+            if (x == null || y == null) {
+                return Result.failure(IllegalArgumentException("tap_xy requires 'x,y' coordinates"))
+            }
+            val tickBefore = snapshotTick.get()
+            val ok = dispatchTap(x, y)
+            val proved = awaitWindowMutation(tickBefore, fg)
+            refreshTreeInternal()
+            val msg = "PROVED tap_xy @(${x.toInt()},${y.toInt()}) ok=$ok domChanged=$proved"
+            _state.value = _state.value.copy(lastProof = msg)
+            return if (ok) Result.success(msg) else Result.failure(IllegalStateException(msg))
+        }
+
+        val parsedIdx = targetIndex ?: query?.trim()?.takeIf { it.startsWith("#") }?.drop(1)?.toIntOrNull()
+        val effectiveQuery = if (targetIndex == null && parsedIdx != null) null else query
+
         // FIND
         val matchedPair = when {
-            targetIndex != null && targetIndex in preNodes.indices -> preNodes[targetIndex] to snapshots[targetIndex]
-            !query.isNullOrBlank() -> {
+            parsedIdx != null && parsedIdx in preNodes.indices -> preNodes[parsedIdx] to snapshots[parsedIdx]
+            !effectiveQuery.isNullOrBlank() -> {
                 val idx = snapshots.indexOfFirst {
-                    it.label.contains(query, ignoreCase = true) || it.viewId.contains(query, ignoreCase = true)
+                    it.label.contains(effectiveQuery, ignoreCase = true) || it.viewId.contains(effectiveQuery, ignoreCase = true)
                 }
                 if (idx >= 0) preNodes[idx] to snapshots[idx] else null
             }
@@ -312,21 +364,25 @@ class QuickCodeAccessibilityService : AccessibilityService() {
             dispatchTap(r.exactCenterX(), r.exactCenterY())
             delay(200)
         }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+        }
+        if (node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return true
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val settled = awaitImeConnection(snap.packageName)
             if (settled != null) {
                 val ok = withContext(Dispatchers.Main.immediate) {
                     settled.clearMetaKeyStates(0)
+                    settled.deleteSurroundingText(10_000, 10_000)
                     settled.commitText(value, 1, null)
                     true
                 }
                 if (ok) return true
             }
         }
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
-        }
-        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return false
     }
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
