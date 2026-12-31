@@ -30,13 +30,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material.icons.Icons
@@ -48,9 +46,11 @@ import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
@@ -58,6 +58,7 @@ import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -124,6 +125,7 @@ internal fun HubScreen(
     var oauthCodeInput by remember { mutableStateOf("") }
     var showControlSheet by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
 
     val hub = state.agyHub
     val agyCat = state.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }
@@ -135,25 +137,38 @@ internal fun HubScreen(
     val hasPendingAuth = runtimeReady && agyInstalled && !hub.loggedIn &&
         (hub.loginState == "pending" || hub.loginUrl.isNotBlank() || hub.clipboardRedirectHint.isNotBlank() || hub.loginBusy || hub.loginError.isNotBlank())
 
-    LaunchedEffect(state.chatMessages.size) {
-        if (state.chatMessages.isNotEmpty()) {
-            runCatching { listState.animateScrollToItem(state.chatMessages.lastIndex) }
+    LaunchedEffect(state.userNotice) {
+        if (state.userNotice.isNotBlank()) {
+            kotlinx.coroutines.delay(2600)
+            dispatch(QuickCodeIntent.ClearUserNotice)
+        }
+    }
+
+    LaunchedEffect(state.chatMessages.size, state.activeThreadId) {
+        val count = state.chatMessages.size
+        if (count > 0) {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (lastVisible >= count - 3 || count <= 3) {
+                runCatching { listState.scrollToItem(count - 1) }
+            }
         }
     }
 
     fun copyToClipboard(label: String, text: String) {
         val cm = context.getSystemService(ClipboardManager::class.java) ?: return
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        dispatch(QuickCodeIntent.ShowUserNotice("Copied to clipboard"))
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // 1. Unified Apple Control Strip (Strict 8pt grid alignment)
+        // 1. Unified Apple Control Strip (Agent · History · New Chat · Voice)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
                 .padding(horizontal = QuickCodeSpace.ScreenH),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Surface(
@@ -162,12 +177,13 @@ internal fun HubScreen(
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier
                     .height(34.dp)
+                    .weight(1f, fill = false)
                     .clickable { showControlSheet = true },
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
                         text = if (state.selectedAgent == AgentKind.OPENCODE) {
@@ -179,13 +195,13 @@ internal fun HubScreen(
                         color = QuickCodeColors.InkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 210.dp),
+                        modifier = Modifier.widthIn(max = 175.dp),
                     )
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = "Switch agent",
                         tint = QuickCodeColors.InkMuted,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                 }
             }
@@ -205,9 +221,9 @@ internal fun HubScreen(
                         },
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
                             imageVector = if (inCall) Icons.Rounded.CallEnd else Icons.Rounded.Call,
@@ -230,16 +246,70 @@ internal fun HubScreen(
                 shape = CircleShape,
                 modifier = Modifier
                     .size(34.dp)
+                    .clickable { dispatch(QuickCodeIntent.NewChat()) },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "New Chat",
+                        tint = QuickCodeColors.Accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                border = QuickCodeCardDefaults.Border,
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clickable { showHistorySheet = true },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = "Chat History",
+                        tint = QuickCodeColors.InkPrimary,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+
+            Surface(
+                color = QuickCodeColors.SurfaceCard,
+                border = QuickCodeCardDefaults.Border,
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(34.dp)
                     .clickable { showControlSheet = true },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = "More options",
+                        contentDescription = "Settings",
                         tint = QuickCodeColors.InkPrimary,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                 }
+            }
+        }
+
+        AnimatedVisibility(visible = state.userNotice.isNotBlank()) {
+            Surface(
+                color = QuickCodeColors.SurfaceElevated,
+                border = BorderStroke(0.75.dp, QuickCodeColors.Cyan.copy(alpha = 0.45f)),
+                shape = QuickCodeCardDefaults.CompactShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 4.dp),
+            ) {
+                Text(
+                    text = state.userNotice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = QuickCodeColors.Cyan,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
             }
         }
 
@@ -393,7 +463,7 @@ internal fun HubScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 20.dp),
+                            .padding(top = 12.dp, bottom = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
@@ -402,14 +472,70 @@ internal fun HubScreen(
                             color = QuickCodeColors.InkPrimary,
                         )
                         Text(
-                            text = if (state.selectedAgent == AgentKind.OPENCODE) {
-                                "OpenCode · ${shortModelName(state.openCode.activeModel)}"
-                            } else {
-                                state.selectedAgent.title
-                            },
+                            text = "Tap an agent to activate or pick a quick prompt",
                             style = MaterialTheme.typography.bodySmall,
                             color = QuickCodeColors.InkMuted,
                         )
+                    }
+                }
+                item {
+                    val starterAgents = AgentKind.entries.filter { k ->
+                        state.catalog.firstOrNull { it.kind == k }?.installed == true
+                    }.ifEmpty { listOf(AgentKind.OPENCODE, AgentKind.ANTIGRAVITY) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        starterAgents.take(2).forEach { agent ->
+                            val isSelected = state.selectedAgent == agent
+                            val sub = when (agent) {
+                                AgentKind.OPENCODE -> "${state.openCode.mode.replaceFirstChar { it.uppercase() }} · ${shortModelName(state.openCode.activeModel)}"
+                                AgentKind.ANTIGRAVITY -> if (hub.loggedIn) "Signed in · Voice" else "Sign in for Voice"
+                                else -> "CLI Ready"
+                            }
+                            Surface(
+                                color = if (isSelected) QuickCodeColors.AccentDim else QuickCodeColors.SurfaceCard,
+                                border = BorderStroke(
+                                    if (isSelected) 1.dp else 0.75.dp,
+                                    if (isSelected) QuickCodeColors.Accent else QuickCodeColors.SurfaceBorder,
+                                ),
+                                shape = QuickCodeCardDefaults.Shape,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { dispatch(QuickCodeIntent.SelectAgent(agent)) },
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = if (agent == AgentKind.ANTIGRAVITY) "Antigravity" else agent.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (isSelected) QuickCodeColors.Accent else QuickCodeColors.InkPrimary,
+                                            maxLines = 1,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isSelected) QuickCodeColors.Cyan else QuickCodeColors.SurfaceBorder),
+                                        )
+                                    }
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = QuickCodeColors.InkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 items(
@@ -431,9 +557,12 @@ internal fun HubScreen(
                     ) {
                         Text(
                             text = suggestion,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = state.chatTextSize.sp.sp,
+                                lineHeight = state.chatTextSize.lineHeightSp.sp,
+                            ),
                             color = QuickCodeColors.InkPrimary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
                 }
@@ -444,10 +573,10 @@ internal fun HubScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                itemsIndexed(state.chatMessages, key = { idx, msg -> "${msg.id}#$idx" }) { _, msg ->
+                items(state.chatMessages, key = { it.id }) { msg ->
                     ChatBubbleItem(
                         message = msg,
                         textSize = state.chatTextSize,
@@ -463,6 +592,8 @@ internal fun HubScreen(
                         onCopy = { copyToClipboard("QuickCode", listOf(msg.text, msg.error).filter { it.isNotBlank() }.joinToString("\n")) },
                         onCopyCode = { snippet -> copyToClipboard("QuickCode Snippet", snippet) },
                         onStop = { msg.linkedTaskId?.let { dispatch(QuickCodeIntent.StopTask(it)) } },
+                        onRetry = { dispatch(QuickCodeIntent.RetryChatMessage(msg.id)) },
+                        onDelete = { dispatch(QuickCodeIntent.DeleteChatMessage(msg.id)) },
                     )
                 }
             }
@@ -731,6 +862,7 @@ internal fun HubScreen(
     if (showControlSheet) {
         var showCustomKeyEditor by remember { mutableStateOf(false) }
         var ocProvider by remember(state.openCode.customProvider) { mutableStateOf(state.openCode.customProvider.ifBlank { "openrouter" }) }
+        var ocModelInput by remember(state.openCode.activeModel) { mutableStateOf(state.openCode.activeModel) }
         var ocBaseUrl by remember(state.openCode.customBaseUrl) { mutableStateOf(state.openCode.customBaseUrl) }
         var ocApiKey by remember { mutableStateOf("") }
 
@@ -898,6 +1030,13 @@ internal fun HubScreen(
                             )
                         }
                         OutlinedTextField(
+                            value = ocModelInput,
+                            onValueChange = { ocModelInput = it },
+                            label = { Text("Model ID (e.g. openai/gpt-4o, anthropic/claude-sonnet-4)") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
                             value = ocApiKey,
                             onValueChange = { ocApiKey = it },
                             label = { Text("API Key (${state.openCode.apiKeyHint.ifBlank { "paste key" }})") },
@@ -908,11 +1047,11 @@ internal fun HubScreen(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
-                                enabled = ocApiKey.isNotBlank(),
+                                enabled = ocApiKey.isNotBlank() || ocModelInput.isNotBlank(),
                                 onClick = {
                                     dispatch(
                                         QuickCodeIntent.ConfigureOpenCode(
-                                            model = state.openCode.activeModel,
+                                            model = ocModelInput.ifBlank { state.openCode.activeModel },
                                             mode = state.openCode.mode,
                                             customProvider = ocProvider,
                                             customBaseUrl = ocBaseUrl,
@@ -922,7 +1061,7 @@ internal fun HubScreen(
                                     ocApiKey = ""
                                     showCustomKeyEditor = false
                                 },
-                            ) { Text("Save Key") }
+                            ) { Text("Save") }
                             if (state.openCode.hasCustomKey) {
                                 OutlinedButton(
                                     modifier = Modifier.height(QuickCodeSpace.CompactControlH),
@@ -1054,6 +1193,92 @@ internal fun HubScreen(
             }
         }
     }
+
+    // 6. Old Chats History & New Chat Sheet
+    if (showHistorySheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showHistorySheet = false },
+            containerColor = QuickCodeColors.SurfaceCard,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Conversations", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
+                    Button(
+                        modifier = Modifier.height(34.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        onClick = {
+                            dispatch(QuickCodeIntent.NewChat())
+                            showHistorySheet = false
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("New Chat", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    }
+                }
+
+                if (state.chatThreads.isEmpty()) {
+                    Text("No saved conversations yet.", style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted)
+                } else {
+                    state.chatThreads.forEach { thread ->
+                        val active = thread.id == state.activeThreadId
+                        Surface(
+                            color = if (active) QuickCodeColors.AccentDim else QuickCodeColors.Obsidian,
+                            border = BorderStroke(0.75.dp, if (active) QuickCodeColors.Accent else QuickCodeColors.SurfaceBorder),
+                            shape = QuickCodeCardDefaults.CompactShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    dispatch(QuickCodeIntent.SelectChatThread(thread.id))
+                                    showHistorySheet = false
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = thread.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = QuickCodeColors.InkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${thread.agent.title} · ${thread.messages.size} msgs" + if (thread.updatedAt.isNotBlank()) " · ${thread.updatedAt}" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = QuickCodeColors.InkMuted,
+                                        maxLines = 1,
+                                    )
+                                }
+                                if (state.chatThreads.size > 1 || thread.messages.isNotEmpty()) {
+                                    IconButton(
+                                        modifier = Modifier.size(30.dp),
+                                        onClick = { dispatch(QuickCodeIntent.DeleteChatThread(thread.id)) },
+                                    ) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete thread", tint = QuickCodeColors.InkMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1067,6 +1292,8 @@ private fun ChatBubbleItem(
     onCopy: () -> Unit,
     onCopyCode: (String) -> Unit,
     onStop: () -> Unit,
+    onRetry: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     val isUser = message.role == ChatRole.USER
 
@@ -1189,6 +1416,14 @@ private fun ChatBubbleItem(
                         if (message.timestamp.isNotBlank()) {
                             Text(message.timestamp, style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted)
                         }
+                        if (!isUser && message.status == "failed") {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Retry",
+                                tint = QuickCodeColors.Accent,
+                                modifier = Modifier.size(14.dp).clickable(onClick = onRetry),
+                            )
+                        }
                         if (!isUser && (message.text.isNotBlank() || message.error.isNotBlank())) {
                             Icon(
                                 imageVector = Icons.Rounded.ContentCopy,
@@ -1201,14 +1436,12 @@ private fun ChatBubbleItem(
                 }
 
                 if (message.text.isNotBlank()) {
-                    SelectionContainer {
-                        FormattedChatText(
-                            raw = message.text,
-                            textSize = textSize,
-                            baseColor = QuickCodeColors.InkPrimary,
-                            onCopyCode = onCopyCode,
-                        )
-                    }
+                    FormattedChatText(
+                        raw = message.text,
+                        textSize = textSize,
+                        baseColor = QuickCodeColors.InkPrimary,
+                        onCopyCode = onCopyCode,
+                    )
                 }
 
                 if (message.error.isNotBlank()) {

@@ -3,15 +3,18 @@ package dev.quickcode.mobile
 import dev.quickcode.mobile.data.phone.UiNodeSnapshot
 import dev.quickcode.mobile.data.gateway.PersistedQuickCodeState
 import dev.quickcode.mobile.data.gateway.QuickCodeStateStore
+import dev.quickcode.mobile.data.studio.PtyTerminalState
 import dev.quickcode.mobile.data.voice.VoiceAction
 import dev.quickcode.mobile.data.voice.VoiceActionRouter
 import dev.quickcode.mobile.domain.AgentCatalogItem
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AudioOutputRoute
 import dev.quickcode.mobile.domain.BootstrapPhase
+import dev.quickcode.mobile.domain.ChannelsUiState
 import dev.quickcode.mobile.domain.ChatMessageUi
 import dev.quickcode.mobile.domain.ChatRole
 import dev.quickcode.mobile.domain.ChatTextSize
+import dev.quickcode.mobile.domain.ChatThreadUi
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.StudioSection
@@ -126,15 +129,19 @@ class QuickCodeModelsTest {
         assertEquals("opencode", task.agentHint)
         assertEquals("Fix Build", task.title)
         assertEquals("Inspect build.gradle and run unit tests.", task.prompt)
-        // Repeated streaming updates must not re-fire the same completed directive
-        assertTrue(router.routeModelDirective("$stream Baaki sab theek.").isEmpty())
+        // Repeated streaming updates within cooldown must not re-fire the same completed directive
+        assertTrue(router.routeModelDirective("$stream Baaki sab theek.", nowMs = 1000L).isEmpty())
         assertEquals("Mainne task bhej diya hai.", VoiceActionRouter.stripControlTags(stream))
+        assertEquals("Opening now.", VoiceActionRouter.stripControlTags("Opening now. [ACTION:open_app"))
 
-        val typeActs = router.routeModelDirective("Updated. [ACTION:type|Name|Rahul] [ACTION:type|Name|Amit]")
+        val typeActs = router.routeModelDirective("Updated. [ACTION:type|Name|Rahul] [ACTION:type|Name|Amit]", nowMs = 2000L)
         assertEquals(listOf(VoiceAction.TypeText("Name", "Rahul"), VoiceAction.TypeText("Name", "Amit")), typeActs)
 
-        val tapAt = router.routeModelDirective("Clicking [ACTION:tap_xy|360,820]")
+        val tapAt = router.routeModelDirective("Clicking [ACTION:tap_xy|360,820]", nowMs = 3000L)
         assertEquals(listOf(VoiceAction.TapAt(360f, 820f)), tapAt)
+        // Repeating same directive after cooldown works again cleanly
+        assertEquals(listOf(VoiceAction.TapAt(360f, 820f)), router.routeModelDirective("Again [ACTION:tap_xy|360,820]", nowMs = 9000L))
+        assertEquals(VoiceAction.SwitchTab("phone"), router.routeUserUtterance("phone tab kholo", nowMs = 10000L))
         assertEquals(4 to null, VoiceActionRouter.parseTargetIndex("#4"))
         assertEquals(null to "Search", VoiceActionRouter.parseTargetIndex("Search"))
     }
@@ -151,5 +158,46 @@ class QuickCodeModelsTest {
         assertTrue(digest.contains("#1 [PASSWORD] [edit @300,350]"))
         assertTrue(digest.contains("#2 Go [tap @600,150]"))
         assertTrue(!digest.contains("secret123"))
+    }
+
+    @Test
+    fun multiThreadStateAndPhase3ModelsSerializeCleanly() {
+        val dir = Files.createTempDirectory("qc-threads-test").toFile()
+        val store = QuickCodeStateStore(dir.resolve("state.json"))
+        val t1 = ChatThreadUi(
+            id = "t-1",
+            title = "Build App",
+            agent = AgentKind.OPENCODE,
+            updatedAt = "12:00",
+            messages = listOf(ChatMessageUi("m-1", ChatRole.USER, "You", "build app", "12:00", "sent")),
+        )
+        val t2 = ChatThreadUi(
+            id = "t-2",
+            title = "Voice Help",
+            agent = AgentKind.ANTIGRAVITY,
+            updatedAt = "12:05",
+            messages = emptyList(),
+        )
+        store.save(
+            PersistedQuickCodeState(
+                selectedAgent = AgentKind.OPENCODE,
+                hasExplicitAgent = true,
+                activeThreadId = "t-1",
+                chatThreads = listOf(t1, t2),
+            ),
+        )
+        val loaded = store.load()
+        assertTrue(loaded.hasExplicitAgent)
+        assertEquals("t-1", loaded.activeThreadId)
+        assertEquals(2, loaded.chatThreads.size)
+        assertEquals("Build App", loaded.chatThreads[0].title)
+
+        val snap = QuickCodeSnapshot(
+            pty = PtyTerminalState(running = true, transcript = "$ ls", exitCode = null),
+            channels = ChannelsUiState(telegramConfigured = true, telegramChatId = "12345", webhookConfigured = true, webhookUrl = "https://example.com/hook"),
+        )
+        assertTrue(snap.pty.running)
+        assertTrue(snap.channels.telegramConfigured)
+        dir.deleteRecursively()
     }
 }

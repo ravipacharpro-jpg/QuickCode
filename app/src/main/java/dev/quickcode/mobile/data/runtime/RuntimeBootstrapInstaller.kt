@@ -67,8 +67,15 @@ internal class RuntimeBootstrapInstaller(
             dnsCoordinator.syncResolvConf()
             configureGuestFiles()
             ensureBundledAgentd()
+            val markerRel = runCatching {
+                JSONObject(layout.installMarker.readText()).optString("release", "")
+            }.getOrNull()
+            if (!markerRel.isNullOrBlank() && File(layout.rootfs, "usr/bin/git").exists()) {
+                emit(BootstrapState.Ready(markerRel, layout.guestAgentdFile.isFile))
+                return@flow
+            }
             if (!File(layout.rootfs, "usr/bin/git").exists()) {
-                emit(BootstrapState.Installing("Completing ca-certificates, xz-utils & git"))
+                emit(BootstrapState.Installing("Completing tools & certificates"))
                 ensureGuestEssentials()
             }
             val rel = runCatching { probeRelease() }.getOrNull()

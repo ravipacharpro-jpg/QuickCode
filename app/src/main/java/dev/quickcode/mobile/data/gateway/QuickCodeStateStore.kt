@@ -5,6 +5,7 @@ import dev.quickcode.mobile.domain.AudioOutputRoute
 import dev.quickcode.mobile.domain.ChatMessageUi
 import dev.quickcode.mobile.domain.ChatRole
 import dev.quickcode.mobile.domain.ChatTextSize
+import dev.quickcode.mobile.domain.ChatThreadUi
 import dev.quickcode.mobile.domain.RoutineUi
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,6 +13,7 @@ import java.io.File
 
 internal data class PersistedQuickCodeState(
     val selectedAgent: AgentKind = AgentKind.OPENCODE,
+    val hasExplicitAgent: Boolean = false,
     val openCodeModel: String = "opencode/big-pickle",
     val openCodeMode: String = "build",
     val agyModel: String = "",
@@ -19,6 +21,8 @@ internal data class PersistedQuickCodeState(
     val agyVoice: String = "Fola",
     val chatTextSize: ChatTextSize = ChatTextSize.DEFAULT,
     val audioRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
+    val activeThreadId: String = "thread-default",
+    val chatThreads: List<ChatThreadUi> = emptyList(),
     val chatMessages: List<ChatMessageUi> = emptyList(),
     val routines: List<RoutineUi> = defaultRoutines(),
 ) {
@@ -63,7 +67,8 @@ internal class QuickCodeStateStore(private val file: File) {
         if (!file.isFile || file.length() == 0L) return PersistedQuickCodeState()
         return runCatching {
             val root = JSONObject(file.readText(Charsets.UTF_8))
-            val agentId = root.optString("selected_agent", AgentKind.OPENCODE.id)
+            val agentId = root.optString("selected_agent", "")
+            val hasExplicit = root.optBoolean("has_explicit_agent", agentId.isNotBlank())
             val agent = AgentKind.entries.firstOrNull { it.id == agentId } ?: AgentKind.OPENCODE
             val model = root.optString("opencode_model", "opencode/big-pickle").ifBlank { "opencode/big-pickle" }
             val ocMode = root.optString("opencode_mode", "build").let { if (it == "plan") "plan" else "build" }
@@ -75,38 +80,45 @@ internal class QuickCodeStateStore(private val file: File) {
             val routeName = root.optString("audio_route", AudioOutputRoute.SPEAKER.name)
             val route = AudioOutputRoute.entries.firstOrNull { it.name == routeName } ?: AudioOutputRoute.SPEAKER
 
-            val msgsArr = root.optJSONArray("chat_messages") ?: JSONArray()
-            val seenMsgIds = HashSet<String>()
-            val msgs = buildList {
-                for (i in 0 until msgsArr.length()) {
-                    val o = msgsArr.optJSONObject(i) ?: continue
-                    val roleName = o.optString("role", ChatRole.USER.name)
-                    val role = ChatRole.entries.firstOrNull { it.name == roleName } ?: ChatRole.USER
-                    val text = o.optString("text", "")
-                    val err = o.optString("error", "")
-                    if (text.isBlank() && err.isBlank()) continue
-                    val rawId = o.optString("id", "restored-$i").ifBlank { "restored-$i" }
-                    val uniqueId = if (seenMsgIds.add(rawId)) rawId else "${rawId}_$i"
-                    val status = o.optString("status", "")
-                    val restoredLinkedId = if (status in setOf("completed", "failed", "stopped", "voice", "sent", "")) {
-                        null
-                    } else {
-                        o.optString("linked_task_id", "").ifBlank { null }
+            val legacyMsgs = decodeMessages(root.optJSONArray("chat_messages"))
+            val threadsArr = root.optJSONArray("chat_threads")
+            val decodedThreads = if (threadsArr != null && threadsArr.length() > 0) {
+                buildList {
+                    for (i in 0 until threadsArr.length()) {
+                        val to = threadsArr.optJSONObject(i) ?: continue
+                        val tid = to.optString("id", "thread-$i").ifBlank { "thread-$i" }
+                        val tAgentId = to.optString("agent", agent.id)
+                        val tAgent = AgentKind.entries.firstOrNull { it.id == tAgentId } ?: agent
+                        add(
+                            ChatThreadUi(
+                                id = tid,
+                                title = to.optString("title", "New Chat").ifBlank { "New Chat" },
+                                agent = tAgent,
+                                updatedAt = to.optString("updated_at", ""),
+                                messages = decodeMessages(to.optJSONArray("messages")),
+                            ),
+                        )
                     }
-                    add(
-                        ChatMessageUi(
-                            id = uniqueId,
-                            role = role,
-                            senderLabel = o.optString("sender_label", if (role == ChatRole.USER) "You" else "Assistant"),
-                            text = text,
-                            timestamp = o.optString("timestamp", ""),
-                            status = status,
-                            error = err,
-                            linkedTaskId = restoredLinkedId,
-                        ),
-                    )
-                }
-            }.takeLast(60)
+                }.take(20)
+            } else if (legacyMsgs.isNotEmpty()) {
+                val firstTitle = legacyMsgs.firstOrNull { it.role == ChatRole.USER }?.text?.trim()?.take(36)?.ifBlank { "Previous Chat" } ?: "Previous Chat"
+                listOf(
+                    ChatThreadUi(
+                        id = "thread-default",
+                        title = firstTitle,
+                        agent = agent,
+                        updatedAt = legacyMsgs.lastOrNull()?.timestamp.orEmpty(),
+                        messages = legacyMsgs,
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+            val activeTid = root.optString("active_thread_id", "")
+                .takeIf { id -> id.isNotBlank() && decodedThreads.any { it.id == id } }
+                ?: decodedThreads.firstOrNull()?.id
+                ?: "thread-default"
+            val activeMsgs = decodedThreads.firstOrNull { it.id == activeTid }?.messages ?: legacyMsgs
 
             val routinesArr = root.optJSONArray("routines")
             val routines = if (routinesArr != null && routinesArr.length() > 0) {
@@ -133,6 +145,7 @@ internal class QuickCodeStateStore(private val file: File) {
 
             PersistedQuickCodeState(
                 selectedAgent = agent,
+                hasExplicitAgent = hasExplicit,
                 openCodeModel = model,
                 openCodeMode = ocMode,
                 agyModel = agyModel,
@@ -140,10 +153,67 @@ internal class QuickCodeStateStore(private val file: File) {
                 agyVoice = agyVoice,
                 chatTextSize = textSize,
                 audioRoute = route,
-                chatMessages = msgs,
+                activeThreadId = activeTid,
+                chatThreads = decodedThreads,
+                chatMessages = activeMsgs,
                 routines = routines,
             )
         }.getOrDefault(PersistedQuickCodeState())
+    }
+
+    private fun decodeMessages(arr: JSONArray?): List<ChatMessageUi> {
+        if (arr == null) return emptyList()
+        val seen = HashSet<String>()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val roleName = o.optString("role", ChatRole.USER.name)
+                val role = ChatRole.entries.firstOrNull { it.name == roleName } ?: ChatRole.USER
+                val text = o.optString("text", "")
+                val err = o.optString("error", "")
+                if (text.isBlank() && err.isBlank()) continue
+                val rawId = o.optString("id", "restored-$i").ifBlank { "restored-$i" }
+                val uniqueId = if (seen.add(rawId)) rawId else "${rawId}_$i"
+                val status = o.optString("status", "")
+                val restoredLinkedId = if (status in setOf("completed", "failed", "stopped", "voice", "sent", "")) {
+                    null
+                } else {
+                    o.optString("linked_task_id", "").ifBlank { null }
+                }
+                add(
+                    ChatMessageUi(
+                        id = uniqueId,
+                        role = role,
+                        senderLabel = o.optString("sender_label", if (role == ChatRole.USER) "You" else "Assistant"),
+                        text = text,
+                        timestamp = o.optString("timestamp", ""),
+                        status = status,
+                        error = err,
+                        linkedTaskId = restoredLinkedId,
+                    ),
+                )
+            }
+        }.takeLast(120)
+    }
+
+    private fun encodeMessages(msgs: List<ChatMessageUi>): JSONArray {
+        val out = JSONArray()
+        msgs.filterNot { it.status == "running" }
+            .takeLast(120)
+            .forEach { m ->
+                out.put(
+                    JSONObject()
+                        .put("id", m.id)
+                        .put("role", m.role.name)
+                        .put("sender_label", m.senderLabel)
+                        .put("text", m.text)
+                        .put("timestamp", m.timestamp)
+                        .put("status", m.status)
+                        .put("error", m.error)
+                        .put("linked_task_id", m.linkedTaskId.orEmpty()),
+                )
+            }
+        return out
     }
 
     @Synchronized
@@ -152,6 +222,7 @@ internal class QuickCodeStateStore(private val file: File) {
             file.parentFile?.mkdirs()
             val root = JSONObject()
                 .put("selected_agent", state.selectedAgent.id)
+                .put("has_explicit_agent", state.hasExplicitAgent)
                 .put("opencode_model", state.openCodeModel)
                 .put("opencode_mode", state.openCodeMode)
                 .put("agy_model", state.agyModel)
@@ -159,25 +230,21 @@ internal class QuickCodeStateStore(private val file: File) {
                 .put("agy_voice", state.agyVoice)
                 .put("chat_text_size", state.chatTextSize.id)
                 .put("audio_route", state.audioRoute.name)
+                .put("active_thread_id", state.activeThreadId)
 
-            val msgsArr = JSONArray()
-            state.chatMessages
-                .filterNot { it.status == "running" }
-                .takeLast(60)
-                .forEach { m ->
-                    msgsArr.put(
-                        JSONObject()
-                            .put("id", m.id)
-                            .put("role", m.role.name)
-                            .put("sender_label", m.senderLabel)
-                            .put("text", m.text)
-                            .put("timestamp", m.timestamp)
-                            .put("status", m.status)
-                            .put("error", m.error)
-                            .put("linked_task_id", m.linkedTaskId.orEmpty()),
-                    )
-                }
-            root.put("chat_messages", msgsArr)
+            root.put("chat_messages", encodeMessages(state.chatMessages))
+            val threadsArr = JSONArray()
+            state.chatThreads.take(20).forEach { th ->
+                threadsArr.put(
+                    JSONObject()
+                        .put("id", th.id)
+                        .put("title", th.title)
+                        .put("agent", th.agent.id)
+                        .put("updated_at", th.updatedAt)
+                        .put("messages", encodeMessages(th.messages)),
+                )
+            }
+            root.put("chat_threads", threadsArr)
 
             val routinesArr = JSONArray()
             state.routines.forEach { r ->

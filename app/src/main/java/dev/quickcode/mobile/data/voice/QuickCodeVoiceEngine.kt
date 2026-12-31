@@ -89,6 +89,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
     @Volatile private var recordThread: Thread? = null
     @Volatile private var playThread: Thread? = null
     @Volatile private var previousAudioMode: Int = AudioManager.MODE_NORMAL
+    @Volatile private var hasSavedAudioMode: Boolean = false
     @Volatile private var outputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER
     @Volatile private var activeCascadeId: String = ""
     @Volatile private var activeVoiceName: String = "Fola"
@@ -234,6 +235,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
                         agentName = AGENT_NAME,
                         personaInstructions = persona,
                         preRollPcm = preRoll,
+                        asrHints = QuickCodeVoicePersona.asrHintPhrases,
                     )
                     lastPersonaSent = persona
                     Log.i(TAG, "Setup frame queued (bytes=${initialFrames.firstOrNull()?.size ?: 0}, preRollFrames=${maxOf(0, initialFrames.size - 1)})")
@@ -279,6 +281,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
             sampleRateHz = MIC_SAMPLE_RATE,
             agentName = AGENT_NAME,
             personaInstructions = personaInstructions,
+            asrHints = QuickCodeVoicePersona.asrHintPhrases,
         )
         val ok = ws.send(frame.toByteString())
         if (ok) {
@@ -496,7 +499,10 @@ internal class QuickCodeVoiceEngine(context: Context) {
 
     private fun configureAudioRouting(route: AudioOutputRoute) {
         val am = audioManager ?: return
-        previousAudioMode = am.mode
+        if (!hasSavedAudioMode) {
+            previousAudioMode = am.mode
+            hasSavedAudioMode = true
+        }
         am.mode = AudioManager.MODE_IN_COMMUNICATION
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val wantTypes = when (route) {
@@ -508,7 +514,17 @@ internal class QuickCodeVoiceEngine(context: Context) {
             if (dev != null) am.setCommunicationDevice(dev)
         } else {
             @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = route == AudioOutputRoute.SPEAKER
+            if (route == AudioOutputRoute.BLUETOOTH) {
+                runCatching { am.startBluetoothSco() }
+                am.isBluetoothScoOn = true
+                am.isSpeakerphoneOn = false
+            } else {
+                runCatching {
+                    am.isBluetoothScoOn = false
+                    am.stopBluetoothSco()
+                }
+                am.isSpeakerphoneOn = route == AudioOutputRoute.SPEAKER
+            }
         }
     }
 
@@ -516,8 +532,17 @@ internal class QuickCodeVoiceEngine(context: Context) {
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching { am.clearCommunicationDevice() }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching {
+                am.isBluetoothScoOn = false
+                am.stopBluetoothSco()
+            }
         }
-        runCatching { am.mode = previousAudioMode }
+        if (hasSavedAudioMode) {
+            runCatching { am.mode = previousAudioMode }
+            hasSavedAudioMode = false
+        }
     }
 
     /** Linear 24 kHz -> 48 kHz mono PCM16 upsampler. */
@@ -595,6 +620,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
             personaInstructions: String,
             preRollPcm: ByteArray,
             micChunkBytes: Int = MIC_CHUNK_BYTES,
+            asrHints: List<String> = emptyList(),
         ): List<ByteArray> {
             val frames = ArrayList<ByteArray>(1 + (preRollPcm.size + micChunkBytes - 1) / micChunkBytes)
             frames += VoiceProtoCodec.encodeSetup(
@@ -603,6 +629,7 @@ internal class QuickCodeVoiceEngine(context: Context) {
                 sampleRateHz = sampleRateHz,
                 agentName = agentName,
                 personaInstructions = personaInstructions,
+                asrHints = asrHints,
             )
             var offset = 0
             while (offset < preRollPcm.size) {

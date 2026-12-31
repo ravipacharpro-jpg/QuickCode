@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -212,6 +213,9 @@ internal fun AgentsScreen(
     }
 
     if (showMcpSheet) {
+        var tgToken by remember { mutableStateOf("") }
+        var tgChatId by remember(state.channels.telegramChatId) { mutableStateOf(state.channels.telegramChatId) }
+        var webhookUrl by remember(state.channels.webhookUrl) { mutableStateOf(state.channels.webhookUrl) }
         ModalBottomSheet(
             onDismissRequest = { showMcpSheet = false },
             containerColor = QuickCodeColors.SurfaceCard,
@@ -219,6 +223,7 @@ internal fun AgentsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
                     .padding(bottom = 24.dp)
                     .imePadding(),
@@ -235,6 +240,52 @@ internal fun AgentsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = QuickCodeColors.InkMuted,
                 )
+                HorizontalDivider(color = QuickCodeColors.SurfaceBorder)
+                Text("Telegram & Webhook Channels", style = MaterialTheme.typography.titleSmall, color = QuickCodeColors.InkPrimary)
+                Text(
+                    text = "Telegram: ${if (state.channels.telegramConfigured) "Connected" else "Off"} • Webhook: ${if (state.channels.webhookConfigured) "Active" else "Off"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = QuickCodeColors.Cyan,
+                )
+                OutlinedTextField(
+                    value = tgToken,
+                    onValueChange = { tgToken = it },
+                    label = { Text(if (state.channels.telegramConfigured) "Telegram Bot Token (saved)" else "Telegram Bot Token") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = tgChatId,
+                    onValueChange = { tgChatId = it },
+                    label = { Text("Telegram Chat ID") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = webhookUrl,
+                    onValueChange = { webhookUrl = it },
+                    label = { Text("Webhook URL (https://...)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                if (state.channels.statusText.isNotBlank()) {
+                    Text(state.channels.statusText, style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.Accent)
+                }
+                Button(
+                    modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.CompactControlH),
+                    enabled = runtimeReady,
+                    onClick = {
+                        dispatch(
+                            QuickCodeIntent.ConfigureChannels(
+                                telegramToken = tgToken,
+                                telegramChatId = tgChatId,
+                                webhookUrl = webhookUrl,
+                            ),
+                        )
+                        tgToken = ""
+                    },
+                ) { Text("Save Channels") }
                 if (state.tasks.isNotEmpty()) {
                     Text("Recent Tasks (${state.tasks.size})", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.InkPrimary)
                     state.tasks.take(4).forEach { task ->
@@ -302,6 +353,7 @@ private fun AgentDetailSheet(
             if (item.kind == AgentKind.OPENCODE && item.installed) {
                 var ollamaInput by remember(state.openCode.ollamaUrl) { mutableStateOf(state.openCode.ollamaUrl) }
                 var customProv by remember(state.openCode.customProvider) { mutableStateOf(state.openCode.customProvider.ifBlank { "openrouter" }) }
+                var customModelInput by remember(state.openCode.activeModel) { mutableStateOf(state.openCode.activeModel) }
                 var customUrl by remember(state.openCode.customBaseUrl) { mutableStateOf(state.openCode.customBaseUrl) }
                 var customKey by remember { mutableStateOf("") }
 
@@ -372,6 +424,13 @@ private fun AgentDetailSheet(
                         singleLine = true,
                     )
                 }
+                OutlinedTextField(
+                    value = customModelInput,
+                    onValueChange = { customModelInput = it },
+                    label = { Text("Model ID (e.g. openai/gpt-4o)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -387,11 +446,11 @@ private fun AgentDetailSheet(
                     )
                     Button(
                         modifier = Modifier.height(44.dp),
-                        enabled = customKey.isNotBlank(),
+                        enabled = customKey.isNotBlank() || customModelInput.isNotBlank(),
                         onClick = {
                             dispatch(
                                 QuickCodeIntent.ConfigureOpenCode(
-                                    model = state.openCode.activeModel,
+                                    model = customModelInput.ifBlank { state.openCode.activeModel },
                                     ollamaUrl = ollamaInput,
                                     mode = state.openCode.mode,
                                     customProvider = customProv,

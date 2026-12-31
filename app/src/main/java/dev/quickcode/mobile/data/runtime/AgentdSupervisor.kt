@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,7 +58,7 @@ internal class AgentdSupervisor(
         _state.value = AgentdLifecycle.Starting
 
         return try {
-            val ep = withContext(Dispatchers.IO) { launchSupervisor() }
+            val ep = launchSupervisor()
             _state.value = AgentdLifecycle.Running(ep)
             ep
         } catch (t: Throwable) {
@@ -68,18 +69,18 @@ internal class AgentdSupervisor(
         }
     }
 
-    fun stop() {
-        synchronized(procLock) {
-            stopLocked()
-            _state.value = AgentdLifecycle.Stopped
-        }
+    suspend fun stop() {
+        stopLocked()
+        _state.value = AgentdLifecycle.Stopped
     }
 
-    private fun launchSupervisor(): AgentdEndpoint {
+    private suspend fun launchSupervisor(): AgentdEndpoint {
         stopLocked()
-        installer.ensureBundledAgentd()
+        withContext(Dispatchers.IO) {
+            installer.ensureBundledAgentd()
+            installer.dnsCoordinator.syncResolvConf()
+        }
         val stubPort = installer.dnsCoordinator.ensureStarted()
-        installer.dnsCoordinator.syncResolvConf()
 
         val token = generateToken()
         val guestCmd = buildList {
@@ -154,25 +155,25 @@ internal class AgentdSupervisor(
             }
         }
 
-        val port = kotlinx.coroutines.runBlocking {
-            withTimeoutOrNull(15_000L) { readyPort.await() }
-        } ?: run {
-            stopLocked()
-            val tail = synchronized(recentLines) { recentLines.joinToString(" | ") }
-            error("Timed out waiting for quickcode-agentd READY port ($tail)")
-        }
+        val port = withTimeoutOrNull(15_000L) { readyPort.await() }
+            ?: run {
+                stopLocked()
+                val tail = synchronized(recentLines) { recentLines.joinToString(" | ") }
+                error("Timed out waiting for quickcode-agentd READY port ($tail)")
+            }
         return AgentdEndpoint(port = port, token = token)
     }
 
-    private fun stopLocked() {
-        val p = process
-        process = null
+    private suspend fun stopLocked() {
+        val p = synchronized(procLock) {
+            val old = process
+            process = null
+            old
+        }
         if (p != null) {
             runCatching { p.sendSigTerm() }
-            runCatching {
-                TimeUnit.MILLISECONDS.sleep(150)
-                p.destroy()
-            }
+            delay(150)
+            runCatching { p.destroy() }
         }
     }
 

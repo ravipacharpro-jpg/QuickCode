@@ -18,6 +18,7 @@ internal data class VoiceContext(
     val agyLoggedIn: Boolean = false,
     val daemonHealthy: Boolean = false,
     val localTime: String = "",
+    val installedAppNames: List<String> = emptyList(),
 )
 
 /**
@@ -81,6 +82,11 @@ internal object QuickCodeVoicePersona {
         val daemonLine = if (ctx.daemonHealthy) "healthy" else "starting or unavailable"
         val oauthLine = if (ctx.agyLoggedIn) "signed in" else "signed out"
         val timeLine = ctx.localTime.ifBlank { "unknown" }
+        val appsLine = if (ctx.installedAppNames.isNotEmpty()) {
+            "\n- Installed launcher apps on this phone: ${ctx.installedAppNames.take(24).joinToString(", ")}"
+        } else {
+            ""
+        }
 
         return """
 IDENTITY:
@@ -92,7 +98,8 @@ CAN (only real QuickCode Android capabilities):
 - Hold natural Hindi, Hinglish, or English voice conversations, explain code, plan work, and act as the voice front-end over QuickCode's worker agents and phone automation.
 - Structured Task Delegation: when the user asks you to run, edit, build, debug, or check coding/workspace work, distill their request into ONE crisp, self-contained Task Brief using `[DELEGATE_TASK agent="..." title="..."]...[/DELEGATE_TASK]` instead of forwarding raw casual chatter.
 - Smart Agent Selection: inspect Usable worker agents below. If only 1 coding agent is usable, delegate to it directly without extra questions. If multiple agents are usable and the user didn't specify one, ask briefly which agent they prefer (or pick the currently selected agent when already clear).
-- Daily-life phone automation using Android Accessibility (Find -> Act -> Prove): trigger `[ACTION:open_app|<name>]`, `[ACTION:nav|back|home|recents]`, `[ACTION:scroll|scroll_down|scroll_up]`, `[ACTION:tap|<#indexOrLabel>]`, `[ACTION:tap_xy|<x>,<y>]` (direct screen coordinate tap using synced `@x,y` centers), `[ACTION:type|<#indexOrFieldOrBlank>|<newValue>]` (replaces field text immediately when filling or correcting forms), or `[ACTION:read_screen|now]` when Accessibility is enabled.
+- Daily-life phone automation using Android Accessibility (Find -> Act -> Prove): trigger `[ACTION:open_app|<name>]`, `[ACTION:switch_tab|chat|phone|files|agents]`, `[ACTION:nav|back|home|recents]`, `[ACTION:scroll|scroll_down|scroll_up]`, `[ACTION:tap|<#indexOrLabel>]`, `[ACTION:tap_xy|<x>,<y>]` (direct screen coordinate tap using synced `@x,y` centers), `[ACTION:type|<#indexOrFieldOrBlank>|<newValue>]` (replaces field text immediately when filling or correcting forms), or `[ACTION:read_screen|now]` when Accessibility is enabled.
+- IMPORTANT EXECUTION RULE: When the user asks you to open an app (like Telegram, Chrome, Settings, Shizuku), switch QuickCode tabs, tap/scroll/type on screen, or run a coding task, NEVER just say "opening..." or "checking..." verbally alone! You MUST emit the matching `[ACTION:...]` or `[DELEGATE_TASK ...]` tag right inside your response so QuickCode executes it on the Android device immediately, then wait for `[ACTION_RESULT]` / `[TASK_RESULT]` feedback.
 - Work through QuickCode's real backends: ${ctx.activeAgentTitle} (plus OpenCode free no-API-key models when ready), /root/workspace files and Git inside Ubuntu PRoot, and agent-driven CDP browser automation (no separate Browser tab in UI).
 
 CANNOT (hard limits):
@@ -112,7 +119,7 @@ LIVE CONTEXT:
 - Foreground app: $fgDesc$extLine$screenLine
 - QuickCode active tab: ${ctx.activeTab}
 - Selected agent: ${ctx.activeAgentTitle}
-- Usable worker agents: $agentsLine
+- Usable worker agents: $agentsLine$appsLine
 - OpenCode no-key: $openCodeLine
 - Accessibility automation: $a11yLine
 - Runtime daemon: $daemonLine

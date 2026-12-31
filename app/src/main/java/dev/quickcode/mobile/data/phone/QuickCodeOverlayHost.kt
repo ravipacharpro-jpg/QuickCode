@@ -62,6 +62,8 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         var startX = 0
         var startY = 0
         var moved = false
+        val screenW = context.resources.displayMetrics.widthPixels
+        val screenH = context.resources.displayMetrics.heightPixels
         orb.setOnTouchListener { _, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -76,8 +78,9 @@ internal class QuickCodeOverlayHost(private val context: Context) {
                     val dx = (ev.rawX - downX).toInt()
                     val dy = (ev.rawY - downY).toInt()
                     if (kotlin.math.abs(dx) > 8 || kotlin.math.abs(dy) > 8) moved = true
-                    params.x = startX + dx
-                    params.y = startY + dy
+                    // Gravity.END measures x inward from right edge, so dragging right subtracts dx.
+                    params.x = (startX - dx).coerceIn(0, (screenW - orbSizePx).coerceAtLeast(0))
+                    params.y = (startY + dy).coerceIn(0, (screenH - orbSizePx).coerceAtLeast(0))
                     safeUpdate(orb, params)
                     true
                 }

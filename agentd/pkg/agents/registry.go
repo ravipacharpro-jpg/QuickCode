@@ -293,15 +293,16 @@ func ProbeVersion(homeDir, bin string) string {
 }
 
 type Registry struct {
-	mu           sync.RWMutex
-	homeDir      string
-	bins         map[Kind]string
-	runners      map[Kind]Runner
-	tasks        map[string]*Task
-	cancels      map[string]context.CancelFunc
-	versionCache map[string]cachedVersion
-	probing      map[string]bool
-	seq          int64
+	mu             sync.RWMutex
+	homeDir        string
+	bins           map[Kind]string
+	runners        map[Kind]Runner
+	tasks          map[string]*Task
+	cancels        map[string]context.CancelFunc
+	versionCache   map[string]cachedVersion
+	probing        map[string]bool
+	seq            int64
+	onTaskFinished func(Task)
 }
 
 type cachedVersion struct {
@@ -393,6 +394,12 @@ func (r *Registry) Register(kind Kind, runner Runner) error {
 		r.bins[kind] = cr.Binary
 	}
 	return nil
+}
+
+func (r *Registry) SetOnTaskFinished(cb func(Task)) {
+	r.mu.Lock()
+	r.onTaskFinished = cb
+	r.mu.Unlock()
 }
 
 func (r *Registry) SupportedKinds() []Kind {
@@ -532,7 +539,7 @@ func (r *Registry) Delegate(kind Kind, workspace, prompt string) (*Task, error) 
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	r.tasks[id] = task
 	r.cancels[id] = cancel
 	r.pruneFinishedTasksLocked(64)
@@ -542,22 +549,27 @@ func (r *Registry) Delegate(kind Kind, workspace, prompt string) (*Task, error) 
 		defer cancel()
 		out, err := runner.Run(ctx, workspace, prompt)
 		r.mu.Lock()
-		defer r.mu.Unlock()
 		t := r.tasks[id]
 		if t == nil {
+			r.mu.Unlock()
 			return
 		}
 		t.UpdatedAt = time.Now().UTC()
 		t.Output = out
-		if t.Status == StatusStopped {
-			return
+		if t.Status != StatusStopped {
+			if err != nil {
+				t.Status = StatusFailed
+				t.Error = err.Error()
+			} else {
+				t.Status = StatusCompleted
+			}
 		}
-		if err != nil {
-			t.Status = StatusFailed
-			t.Error = err.Error()
-			return
+		cpFinished := *t
+		cb := r.onTaskFinished
+		r.mu.Unlock()
+		if cb != nil {
+			cb(cpFinished)
 		}
-		t.Status = StatusCompleted
 	}()
 
 	cp := *task

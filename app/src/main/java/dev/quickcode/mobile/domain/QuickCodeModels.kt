@@ -1,6 +1,7 @@
 package dev.quickcode.mobile.domain
 
 import dev.quickcode.mobile.data.phone.AccessibilityRuntimeState
+import dev.quickcode.mobile.data.studio.PtyTerminalState
 import dev.quickcode.mobile.data.studio.WorkspaceFileEntry
 import dev.quickcode.mobile.data.studio.WorkspaceGitStatus
 
@@ -135,6 +136,13 @@ data class AgyConfigUiState(
     val availableVoices: List<String> = listOf("Fola", "Kore", "Aoede", "Puck", "Charon", "Fenrir"),
 )
 
+data class ChannelsUiState(
+    val telegramConfigured: Boolean = false,
+    val telegramChatId: String = "",
+    val webhookConfigured: Boolean = false,
+    val webhookUrl: String = "",
+    val statusText: String = "",
+)
 data class AdbBridgeUiState(
     val shizukuInstalled: Boolean = false,
     val shizukuRunning: Boolean = false,
@@ -154,6 +162,14 @@ data class ChatMessageUi(
     val status: String = "",
     val error: String = "",
     val linkedTaskId: String? = null,
+)
+
+data class ChatThreadUi(
+    val id: String,
+    val title: String,
+    val agent: AgentKind = AgentKind.OPENCODE,
+    val updatedAt: String = "",
+    val messages: List<ChatMessageUi> = emptyList(),
 )
 
 data class DelegatedTaskUi(
@@ -199,6 +215,9 @@ internal data class QuickCodeSnapshot(
     val tasks: List<DelegatedTaskUi> = emptyList(),
     val mcpTools: List<McpToolUi> = emptyList(),
     val chatMessages: List<ChatMessageUi> = emptyList(),
+    val chatThreads: List<ChatThreadUi> = emptyList(),
+    val activeThreadId: String = "thread-default",
+    val userNotice: String = "",
     val internalPhone: InternalPhoneUiState = InternalPhoneUiState(),
     val accessibility: AccessibilityRuntimeState = AccessibilityRuntimeState(),
     val micGranted: Boolean = false,
@@ -212,6 +231,8 @@ internal data class QuickCodeSnapshot(
     val fileStatus: String = "",
     val git: WorkspaceGitStatus = WorkspaceGitStatus(),
     val gitDiffText: String = "",
+    val pty: PtyTerminalState = PtyTerminalState(),
+    val channels: ChannelsUiState = ChannelsUiState(),
 )
 
 sealed interface QuickCodeIntent {
@@ -247,6 +268,13 @@ sealed interface QuickCodeIntent {
     data class StopTask(val taskId: String) : QuickCodeIntent
     data class TestAgent(val agent: AgentKind) : QuickCodeIntent
     data object ClearChat : QuickCodeIntent
+    data class NewChat(val agent: AgentKind? = null) : QuickCodeIntent
+    data class SelectChatThread(val threadId: String) : QuickCodeIntent
+    data class DeleteChatThread(val threadId: String) : QuickCodeIntent
+    data class DeleteChatMessage(val messageId: String) : QuickCodeIntent
+    data class RetryChatMessage(val messageId: String) : QuickCodeIntent
+    data class ShowUserNotice(val message: String) : QuickCodeIntent
+    data object ClearUserNotice : QuickCodeIntent
     data object RefreshAll : QuickCodeIntent
 
     // Phase 2 Phone Automation
@@ -268,14 +296,21 @@ sealed interface QuickCodeIntent {
     data class OpenWorkspaceFile(val relPath: String) : QuickCodeIntent
     data class SaveWorkspaceFile(val relPath: String, val content: String) : QuickCodeIntent
     data class DeleteWorkspaceFile(val relPath: String) : QuickCodeIntent
+    data class CreateWorkspaceFolder(val relPath: String) : QuickCodeIntent
     data object GitRefresh : QuickCodeIntent
     data object GitInit : QuickCodeIntent
     data class GitCommitAll(val message: String) : QuickCodeIntent
     data object GitLoadDiff : QuickCodeIntent
     data class GitSaveRemote(val remoteUrl: String, val userName: String = "", val userEmail: String = "", val token: String = "") : QuickCodeIntent
+    data class GitClone(val repoUrl: String, val targetDir: String = "") : QuickCodeIntent
     data object GitPull : QuickCodeIntent
     data object GitPush : QuickCodeIntent
     data object OpenGitHubTokenPage : QuickCodeIntent
+    data object PtyStart : QuickCodeIntent
+    data class PtySend(val command: String) : QuickCodeIntent
+    data object PtyCtrlC : QuickCodeIntent
+    data object PtyStop : QuickCodeIntent
+    data class ConfigureChannels(val telegramToken: String, val telegramChatId: String, val webhookUrl: String) : QuickCodeIntent
     data object RefreshAdbShizuku : QuickCodeIntent
     data object OpenShizukuApp : QuickCodeIntent
     data object OpenWirelessDebugging : QuickCodeIntent

@@ -183,6 +183,17 @@ internal class HostMcpBridgeServer(
                     virtualScreen.navigate(args.optString("query", "https://example.com"))
                     200 to JSONObject().put("ok", true).toString()
                 }
+                "tap" -> {
+                    val parts = args.optString("query").split(',')
+                    val x = parts.getOrNull(0)?.trim()?.toFloatOrNull() ?: 360f
+                    val y = parts.getOrNull(1)?.trim()?.toFloatOrNull() ?: 640f
+                    virtualScreen.tap(x, y)
+                    200 to JSONObject().put("ok", true).put("tapped", "$x,$y").toString()
+                }
+                "eval" -> virtualScreen.evaluateScript(args.optString("expression", args.optString("query", "document.title"))).fold(
+                    onSuccess = { 200 to JSONObject().put("ok", true).put("result", it).toString() },
+                    onFailure = { 500 to JSONObject().put("ok", false).put("error", it.message).toString() },
+                )
                 "snapshot" -> {
                     val b64 = virtualScreen.captureSnapshotBase64()
                     200 to JSONObject().put("ok", b64 != null).put("png_base64_len", b64?.length ?: 0).toString()
@@ -198,24 +209,57 @@ internal class HostMcpBridgeServer(
         return when (action) {
             "targets" -> runCatching {
                 val arr = runBlocking { webViewCdp.listTargets() }
-                200 to JSONObject().put("ok", true).put("targets", arr).toString()
-            }.getOrElse { 500 to JSONObject().put("ok", false).put("error", it.message).toString() }
-            "navigate" -> runBlocking { webViewCdp.navigateCdp(args.optString("url")) }.fold(
-                onSuccess = { 200 to JSONObject().put("ok", true).put("result", it).toString() },
-                onFailure = { 500 to JSONObject().put("ok", false).put("error", it.message).toString() },
-            )
-            "eval" -> runBlocking { webViewCdp.evaluate(args.optString("expression", "document.title")) }.fold(
-                onSuccess = { 200 to JSONObject().put("ok", true).put("result", it).toString() },
-                onFailure = { 500 to JSONObject().put("ok", false).put("error", it.message).toString() },
-            )
-            "dom" -> runBlocking { webViewCdp.domSnapshot() }.fold(
-                onSuccess = { 200 to JSONObject().put("ok", true).put("result", it).toString() },
-                onFailure = { 500 to JSONObject().put("ok", false).put("error", it.message).toString() },
-            )
-            "screenshot" -> runBlocking { webViewCdp.captureScreenshotBase64() }.fold(
-                onSuccess = { 200 to JSONObject().put("ok", true).put("png_base64_len", it.length).toString() },
-                onFailure = { 500 to JSONObject().put("ok", false).put("error", it.message).toString() },
-            )
+                val vs = virtualScreen.state.value
+                200 to JSONObject().put("ok", true).put("targets", arr).put("vscreen_active", vs.active).put("vscreen_url", vs.currentUrl).toString()
+            }.getOrElse {
+                val vs = virtualScreen.state.value
+                200 to JSONObject().put("ok", true).put("targets", JSONArray()).put("vscreen_active", vs.active).put("vscreen_url", vs.currentUrl).toString()
+            }
+            "navigate" -> {
+                val url = args.optString("url", "https://example.com")
+                val cdp = runBlocking { webViewCdp.navigateCdp(url) }
+                if (cdp.isSuccess) {
+                    200 to JSONObject().put("ok", true).put("result", cdp.getOrDefault("")).toString()
+                } else {
+                    virtualScreen.navigate(url)
+                    200 to JSONObject().put("ok", true).put("mode", "vscreen").put("url", url).toString()
+                }
+            }
+            "eval" -> {
+                val expr = args.optString("expression", "document.title")
+                val cdp = runBlocking { webViewCdp.evaluate(expr) }
+                if (cdp.isSuccess) {
+                    200 to JSONObject().put("ok", true).put("result", cdp.getOrDefault("")).toString()
+                } else {
+                    virtualScreen.evaluateScript(expr).fold(
+                        onSuccess = { 200 to JSONObject().put("ok", true).put("mode", "vscreen").put("result", it).toString() },
+                        onFailure = { 500 to JSONObject().put("ok", false).put("error", it.message).toString() },
+                    )
+                }
+            }
+            "dom" -> {
+                val domExpr = "JSON.stringify({title:document.title,url:location.href,links:document.links.length,text:document.body?document.body.innerText.slice(0,500):''})"
+                val cdp = runBlocking { webViewCdp.domSnapshot() }
+                if (cdp.isSuccess) {
+                    200 to JSONObject().put("ok", true).put("result", cdp.getOrDefault("")).toString()
+                } else {
+                    virtualScreen.evaluateScript(domExpr).fold(
+                        onSuccess = { 200 to JSONObject().put("ok", true).put("mode", "vscreen").put("result", it).toString() },
+                        onFailure = { 500 to JSONObject().put("ok", false).put("error", it.message).toString() },
+                    )
+                }
+            }
+            "screenshot" -> {
+                val cdp = runBlocking { webViewCdp.captureScreenshotBase64() }
+                if (cdp.isSuccess) {
+                    200 to JSONObject().put("ok", true).put("png_base64_len", cdp.getOrDefault("").length).toString()
+                } else {
+                    if (!virtualScreen.state.value.active) virtualScreen.start()
+                    val b64 = virtualScreen.captureSnapshotBase64()
+                    if (b64 != null) 200 to JSONObject().put("ok", true).put("mode", "vscreen").put("png_base64_len", b64.length).toString()
+                    else 500 to JSONObject().put("ok", false).put("error", cdp.exceptionOrNull()?.message ?: "screenshot failed").toString()
+                }
+            }
             else -> 400 to JSONObject().put("error", "unknown browser action $action").toString()
         }
     }

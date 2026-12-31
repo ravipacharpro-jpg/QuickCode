@@ -25,7 +25,10 @@ internal class GuestDnsCoordinator(context: Context, private val rootfsDir: File
     @Volatile private var upstreamDns: List<InetAddress> = listOf(InetAddress.getByName("1.1.1.1"), InetAddress.getByName("8.8.8.8"))
     @Volatile private var proxyPort: Int = 0
     @Volatile private var socket: DatagramSocket? = null
-    private val executor = Executors.newCachedThreadPool()
+    @Volatile private var callbackRegistered = false
+    private val executor = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "QuickCode-DNS").apply { isDaemon = true }
+    }
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -53,10 +56,26 @@ internal class GuestDnsCoordinator(context: Context, private val rootfsDir: File
             }.onFailure {
                 Log.w(TAG, "Failed to bind guest DNS stub proxy", it)
             }
-            runCatching { cm?.registerDefaultNetworkCallback(callback) }
+            runCatching {
+                cm?.registerDefaultNetworkCallback(callback)
+                callbackRegistered = true
+            }
             started = true
             syncResolvConf()
             return proxyPort
+        }
+    }
+
+    fun stop() {
+        synchronized(startLock) {
+            started = false
+            if (callbackRegistered) {
+                runCatching { cm?.unregisterNetworkCallback(callback) }
+                callbackRegistered = false
+            }
+            runCatching { socket?.close() }
+            socket = null
+            proxyPort = 0
         }
     }
 

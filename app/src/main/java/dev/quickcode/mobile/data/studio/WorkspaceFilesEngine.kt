@@ -1,11 +1,18 @@
 package dev.quickcode.mobile.data.studio
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import dev.quickcode.mobile.data.runtime.NativeProcess
 import dev.quickcode.mobile.data.runtime.RuntimeBootstrapInstaller
 import java.io.File
 import java.io.IOException
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -20,6 +27,8 @@ internal data class WorkspaceGitStatus(
     val initialized: Boolean = false,
     val branch: String = "",
     val remoteUrl: String = "",
+    val userName: String = "",
+    val userEmail: String = "",
     val hasToken: Boolean = false,
     val busy: Boolean = false,
     val porcelain: List<String> = emptyList(),
@@ -92,11 +101,38 @@ internal class WorkspaceStudioEngine(
         check(f.deleteRecursively()) { "Failed to delete $relPath" }
     }
 
+    fun createFolder(relPath: String): Result<Unit> = runCatching {
+        val clean = relPath.trim().trim('/')
+        require(clean.isNotEmpty()) { "Folder name is required" }
+        val f = resolveSafe(clean)
+        require(f != rootDir.canonicalFile) { "Folder name is required" }
+        if (!f.exists()) {
+            check(f.mkdirs()) { "Failed to create folder: $clean" }
+        } else {
+            require(f.isDirectory) { "Path already exists as a file: $clean" }
+        }
+    }
+
     suspend fun inspectGit(): WorkspaceGitStatus = withContext(Dispatchers.IO) {
         val hasTok = savedToken().isNotBlank()
-        if (!installer.isInstalled()) return@withContext WorkspaceGitStatus(hasToken = hasTok, lastOutput = "Ubuntu runtime not ready")
+        val savedName = prefs.getString("git_user_name", "")?.trim().orEmpty()
+        val savedEmail = prefs.getString("git_user_email", "")?.trim().orEmpty()
+        if (!installer.isInstalled()) {
+            return@withContext WorkspaceGitStatus(
+                userName = savedName,
+                userEmail = savedEmail,
+                hasToken = hasTok,
+                lastOutput = "Ubuntu runtime not ready",
+            )
+        }
         if (!File(rootDir, ".git").isDirectory) {
-            return@withContext WorkspaceGitStatus(initialized = false, hasToken = hasTok, lastOutput = "Workspace is not a Git repository yet")
+            return@withContext WorkspaceGitStatus(
+                initialized = false,
+                userName = savedName,
+                userEmail = savedEmail,
+                hasToken = hasTok,
+                lastOutput = "Workspace is not a Git repository yet",
+            )
         }
         val revRes = runGit("symbolic-ref", "--short", "HEAD")
         val branch = if (revRes.first == 0 && revRes.second.isNotBlank()) {
@@ -111,10 +147,16 @@ internal class WorkspaceStudioEngine(
         val status = if (statusRes.first == 0) statusRes.second.lines().filter { it.isNotBlank() } else emptyList()
         val logRes = runGit("log", "--oneline", "-n", "12")
         val log = if (logRes.first == 0) logRes.second.lines().filter { it.isNotBlank() } else emptyList()
+        val nameRes = runGit("config", "--get", "user.name")
+        val emailRes = runGit("config", "--get", "user.email")
+        val resolvedName = nameRes.second.takeIf { nameRes.first == 0 && it.isNotBlank() } ?: savedName
+        val resolvedEmail = emailRes.second.takeIf { emailRes.first == 0 && it.isNotBlank() } ?: savedEmail
         WorkspaceGitStatus(
             initialized = true,
             branch = branch,
             remoteUrl = remote,
+            userName = resolvedName,
+            userEmail = resolvedEmail,
             hasToken = hasTok,
             porcelain = status,
             logLines = log,
@@ -128,13 +170,21 @@ internal class WorkspaceStudioEngine(
         userEmail: String,
         token: String,
     ): WorkspaceGitStatus = withContext(Dispatchers.IO) {
-        if (!File(rootDir, ".git").isDirectory) {
+        if (!File(rootDir, ".git").isDirectory && remoteUrl.isNotBlank()) {
             runGit("init", "-b", "main")
         }
-        if (userName.isNotBlank()) runGit("config", "user.name", userName.trim())
-        if (userEmail.isNotBlank()) runGit("config", "user.email", userEmail.trim())
+        val cleanName = userName.trim()
+        val cleanEmail = userEmail.trim()
+        if (cleanName.isNotEmpty()) {
+            prefs.edit().putString("git_user_name", cleanName).apply()
+            if (File(rootDir, ".git").isDirectory) runGit("config", "user.name", cleanName)
+        }
+        if (cleanEmail.isNotEmpty()) {
+            prefs.edit().putString("git_user_email", cleanEmail).apply()
+            if (File(rootDir, ".git").isDirectory) runGit("config", "user.email", cleanEmail)
+        }
         if (token.isNotBlank()) {
-            prefs.edit().putString("github_pat", token.trim()).apply()
+            saveToken(token.trim())
         }
         val cleanUrl = remoteUrl.trim()
         var msg = "GitHub settings saved"
@@ -142,6 +192,31 @@ internal class WorkspaceStudioEngine(
             val hasOrigin = runGit("remote", "get-url", "origin").first == 0
             val res = if (hasOrigin) runGit("remote", "set-url", "origin", cleanUrl) else runGit("remote", "add", "origin", cleanUrl)
             msg = if (res.first == 0) "Connected origin: $cleanUrl" else scrubToken(res.second.ifBlank { "Remote config failed" })
+        }
+        inspectGit().copy(lastOutput = msg)
+    }
+
+    suspend fun gitClone(repoUrl: String, targetDir: String = ""): WorkspaceGitStatus = withContext(Dispatchers.IO) {
+        val cleanUrl = repoUrl.trim()
+        if (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("ssh://") && !cleanUrl.startsWith("git@")) {
+            return@withContext inspectGit().copy(lastOutput = "Invalid repo URL (expected https://...)")
+        }
+        val rawFolder = targetDir.trim().trim('/').ifBlank {
+            cleanUrl.substringAfterLast('/').substringBefore('?').removeSuffix(".git")
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .ifBlank { "cloned-repo" }
+        }
+        val dest = runCatching { resolveSafe(rawFolder) }.getOrElse {
+            return@withContext inspectGit().copy(lastOutput = "Invalid clone folder: ${it.message}")
+        }
+        if (dest.exists() && !dest.listFiles().isNullOrEmpty()) {
+            return@withContext inspectGit().copy(lastOutput = "Folder '$rawFolder' already exists and is not empty")
+        }
+        val res = runGitWithAuth("clone", cleanUrl, "/root/workspace/$rawFolder")
+        val msg = if (res.first == 0) {
+            "Cloned into /root/workspace/$rawFolder"
+        } else {
+            scrubToken(res.second.ifBlank { "Clone failed (${res.first})" })
         }
         inspectGit().copy(lastOutput = msg)
     }
@@ -162,7 +237,69 @@ internal class WorkspaceStudioEngine(
         inspectGit().copy(lastOutput = scrubToken(res.second.ifBlank { if (res.first == 0) "Pushed to $branch" else "Push failed (${res.first})" }))
     }
 
-    private fun savedToken(): String = prefs.getString("github_pat", "")?.trim().orEmpty()
+    private fun getOrCreateAesKey(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
+            val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            gen.init(spec)
+            gen.generateKey()
+        }
+    }.getOrNull()
+
+    private fun saveToken(rawToken: String) {
+        val key = getOrCreateAesKey()
+        if (key != null) {
+            val encrypted = runCatching {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+                val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+                val ctB64 = Base64.encodeToString(cipher.doFinal(rawToken.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+                "enc:$ivB64:$ctB64"
+            }.getOrNull()
+            if (encrypted != null) {
+                prefs.edit().putString("github_pat_enc", encrypted).remove("github_pat").apply()
+                return
+            }
+        }
+        prefs.edit().putString("github_pat", rawToken).apply()
+    }
+
+    private fun savedToken(): String {
+        val enc = prefs.getString("github_pat_enc", "")?.trim().orEmpty()
+        if (enc.startsWith("enc:")) {
+            val parts = enc.removePrefix("enc:").split(":", limit = 2)
+            if (parts.size == 2) {
+                val key = getOrCreateAesKey()
+                if (key != null) {
+                    val plain = runCatching {
+                        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+                        val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+                        String(cipher.doFinal(ct), Charsets.UTF_8).trim()
+                    }.getOrNull()
+                    if (!plain.isNullOrEmpty()) return plain
+                }
+            }
+        }
+        val legacy = prefs.getString("github_pat", "")?.trim().orEmpty()
+        if (legacy.isNotEmpty()) {
+            saveToken(legacy)
+        }
+        return legacy
+    }
+
+    private companion object {
+        const val KEY_ALIAS = "quickcode_git_key"
+    }
 
     private fun scrubToken(raw: String): String {
         val pat = savedToken()

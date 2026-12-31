@@ -93,7 +93,7 @@ internal class VirtualScreenManager(context: Context) {
                 val latch = CountDownLatch(1)
                 mainHandler.post {
                     runCatching {
-                        val pres = VScreenPresentation(appContext, vd.display)
+                        val pres = VScreenPresentation(appContext.createDisplayContext(vd.display), vd.display)
                         val wv = WebView(pres.context).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
@@ -157,6 +157,30 @@ internal class VirtualScreenManager(context: Context) {
             wv.dispatchTouchEvent(up)
             down.recycle()
             up.recycle()
+        }
+    }
+
+    fun evaluateScript(expression: String): Result<String> {
+        if (!_state.value.active) {
+            start()
+        }
+        val latch = CountDownLatch(1)
+        var outText = ""
+        mainHandler.post {
+            val wv = hiddenWebView
+            if (wv == null) {
+                latch.countDown()
+                return@post
+            }
+            wv.evaluateJavascript(expression) { res ->
+                outText = res.orEmpty()
+                latch.countDown()
+            }
+        }
+        return if (latch.await(5, TimeUnit.SECONDS)) {
+            Result.success(outText)
+        } else {
+            Result.failure(IllegalStateException("vscreen eval timed out"))
         }
     }
 

@@ -18,11 +18,15 @@ import androidx.annotation.RequiresApi
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class AccessibilityRuntimeState(
@@ -47,6 +51,7 @@ internal data class AccessibilityRuntimeState(
 class QuickCodeAccessibilityService : AccessibilityService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val snapshotTick = AtomicLong(0L)
     private val autoRefreshScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var lastAutoRefreshMs: Long = 0L
@@ -54,7 +59,7 @@ class QuickCodeAccessibilityService : AccessibilityService() {
         autoRefreshScheduled.set(false)
         if (!_state.value.inSelfApp) {
             lastAutoRefreshMs = SystemClock.uptimeMillis()
-            refreshTreeInternal()
+            serviceScope.launch { refreshTreeInternal() }
         }
     }
 
@@ -160,6 +165,7 @@ class QuickCodeAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         mainHandler.removeCallbacks(autoRefreshRunnable)
         autoRefreshScheduled.set(false)
+        serviceScope.cancel()
         overlayHost?.hideAll()
         overlayHost = null
         if (instance === this) instance = null

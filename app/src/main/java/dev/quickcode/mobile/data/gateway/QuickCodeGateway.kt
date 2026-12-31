@@ -15,6 +15,7 @@ import dev.quickcode.mobile.data.runtime.AgentdSupervisor
 import dev.quickcode.mobile.data.runtime.BootstrapState
 import dev.quickcode.mobile.data.runtime.QuickCodeSessionService
 import dev.quickcode.mobile.data.runtime.RuntimeBootstrapInstaller
+import dev.quickcode.mobile.data.studio.ProotPtyTerminal
 import dev.quickcode.mobile.data.studio.WorkspaceStudioEngine
 import dev.quickcode.mobile.data.voice.QuickCodeVoiceEngine
 import dev.quickcode.mobile.data.voice.QuickCodeVoicePersona
@@ -30,6 +31,7 @@ import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.ChatMessageUi
 import dev.quickcode.mobile.domain.ChatRole
 import dev.quickcode.mobile.domain.ChatTextSize
+import dev.quickcode.mobile.domain.ChatThreadUi
 import dev.quickcode.mobile.domain.DelegatedTaskUi
 import dev.quickcode.mobile.domain.McpToolUi
 import dev.quickcode.mobile.domain.QuickCodeIntent
@@ -54,6 +56,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -77,6 +81,7 @@ internal class QuickCodeGateway(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateStore = QuickCodeStateStore(File(appContext.filesDir, "quickcode_state_v1.json"))
     private val studioEngine = WorkspaceStudioEngine(appContext, installer)
+    private val pty = ProotPtyTerminal(installer, scope)
     private val voiceActionRouter = VoiceActionRouter()
     private val hostBridge = HostMcpBridgeServer(internalPhone, virtualScreen, browserEngine)
     private val bridgePort = hostBridge.ensureStarted()
@@ -101,6 +106,9 @@ internal class QuickCodeGateway(
     private val sessionEpoch = System.currentTimeMillis()
     private val voiceDelegatedTitles = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val voiceReportedTaskIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val persistMutex = Mutex()
+    private val agentVoiceTurnBuf = StringBuilder()
+    @Volatile private var cachedAppNames: List<String> = emptyList()
     private fun nextMsgId(): String = "m-$sessionEpoch-${msgSeq.incrementAndGet()}"
     private fun nowHhMm(): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 
@@ -124,7 +132,23 @@ internal class QuickCodeGateway(
 
     private fun restorePersistedState() {
         val saved = stateStore.load()
+        if (saved.hasExplicitAgent) {
+            userPickedAgent.set(true)
+        }
         voice.selectOutputRoute(saved.audioRoute)
+        val initialThreads = if (saved.chatThreads.isNotEmpty()) {
+            saved.chatThreads
+        } else {
+            listOf(
+                ChatThreadUi(
+                    id = saved.activeThreadId.ifBlank { "thread-default" },
+                    title = "New Chat",
+                    agent = saved.selectedAgent,
+                    updatedAt = nowHhMm(),
+                    messages = saved.chatMessages,
+                ),
+            )
+        }
         _snapshot.update { cur ->
             cur.copy(
                 selectedAgent = saved.selectedAgent,
@@ -132,29 +156,59 @@ internal class QuickCodeGateway(
                 chatTextSize = saved.chatTextSize,
                 openCode = cur.openCode.copy(activeModel = saved.openCodeModel, mode = saved.openCodeMode),
                 agyConfig = cur.agyConfig.copy(model = saved.agyModel, mode = saved.agyMode, voiceName = saved.agyVoice),
+                chatThreads = initialThreads,
+                activeThreadId = saved.activeThreadId.ifBlank { initialThreads.first().id },
                 chatMessages = saved.chatMessages,
                 routines = saved.routines,
             )
         }
     }
 
+    private fun deriveThreadTitle(messages: List<ChatMessageUi>): String =
+        messages.firstOrNull { it.role == ChatRole.USER && it.text.isNotBlank() }
+            ?.text?.lineSequence()?.firstOrNull()?.trim()?.take(38)
+            ?.ifBlank { "New Chat" } ?: "New Chat"
+
+    private fun syncActiveThread(cur: QuickCodeSnapshot, msgs: List<ChatMessageUi> = cur.chatMessages): List<ChatThreadUi> {
+        val tid = cur.activeThreadId.ifBlank { "thread-default" }
+        val updatedEntry = ChatThreadUi(
+            id = tid,
+            title = deriveThreadTitle(msgs),
+            agent = cur.selectedAgent,
+            updatedAt = msgs.lastOrNull()?.timestamp?.ifBlank { nowHhMm() } ?: nowHhMm(),
+            messages = msgs,
+        )
+        val others = cur.chatThreads.filterNot { it.id == tid }
+        return if (msgs.isEmpty() && others.isEmpty()) {
+            listOf(updatedEntry)
+        } else {
+            (listOf(updatedEntry) + others).take(20)
+        }
+    }
+
     private fun persistStateSnapshot() {
-        val cur = _snapshot.value
         scope.launch {
-            stateStore.save(
-                PersistedQuickCodeState(
-                    selectedAgent = cur.selectedAgent,
-                    openCodeModel = cur.openCode.activeModel,
-                    openCodeMode = cur.openCode.mode,
-                    agyModel = cur.agyConfig.model,
-                    agyMode = cur.agyConfig.mode,
-                    agyVoice = cur.agyConfig.voiceName,
-                    chatTextSize = cur.chatTextSize,
-                    audioRoute = cur.audioRoute,
-                    chatMessages = cur.chatMessages,
-                    routines = cur.routines,
-                ),
-            )
+            persistMutex.withLock {
+                val cur = _snapshot.value
+                val syncedThreads = syncActiveThread(cur)
+                stateStore.save(
+                    PersistedQuickCodeState(
+                        selectedAgent = cur.selectedAgent,
+                        hasExplicitAgent = userPickedAgent.get(),
+                        openCodeModel = cur.openCode.activeModel,
+                        openCodeMode = cur.openCode.mode,
+                        agyModel = cur.agyConfig.model,
+                        agyMode = cur.agyConfig.mode,
+                        agyVoice = cur.agyConfig.voiceName,
+                        chatTextSize = cur.chatTextSize,
+                        audioRoute = cur.audioRoute,
+                        activeThreadId = cur.activeThreadId,
+                        chatThreads = syncedThreads,
+                        chatMessages = cur.chatMessages,
+                        routines = cur.routines,
+                    ),
+                )
+            }
         }
     }
 
@@ -250,9 +304,101 @@ internal class QuickCodeGateway(
                 sendPrompt("Respond briefly with OK and confirm your CLI works in this workspace.", intent.agent)
             }
             is QuickCodeIntent.ClearChat -> {
-                _snapshot.update { it.copy(chatMessages = emptyList(), pendingAttachments = emptyList()) }
+                _snapshot.update { cur ->
+                    val cleared = cur.copy(chatMessages = emptyList(), pendingAttachments = emptyList())
+                    cleared.copy(chatThreads = syncActiveThread(cleared, emptyList()))
+                }
                 persistStateSnapshot()
             }
+            is QuickCodeIntent.NewChat -> {
+                val chosenAgent = intent.agent ?: _snapshot.value.selectedAgent
+                if (intent.agent != null) userPickedAgent.set(true)
+                val newId = "thread-${System.currentTimeMillis()}"
+                _snapshot.update { cur ->
+                    val savedThreads = if (cur.chatMessages.isNotEmpty()) {
+                        syncActiveThread(cur)
+                    } else {
+                        cur.chatThreads.filterNot { it.id == cur.activeThreadId && it.messages.isEmpty() }
+                    }
+                    val fresh = ChatThreadUi(
+                        id = newId,
+                        title = "New Chat",
+                        agent = chosenAgent,
+                        updatedAt = nowHhMm(),
+                        messages = emptyList(),
+                    )
+                    cur.copy(
+                        tab = QuickCodeTab.VOICE,
+                        selectedAgent = chosenAgent,
+                        activeThreadId = newId,
+                        chatMessages = emptyList(),
+                        pendingAttachments = emptyList(),
+                        chatThreads = (listOf(fresh) + savedThreads).take(20),
+                    )
+                }
+                persistStateSnapshot()
+            }
+            is QuickCodeIntent.SelectChatThread -> {
+                _snapshot.update { cur ->
+                    val allThreads = syncActiveThread(cur)
+                    val target = allThreads.firstOrNull { it.id == intent.threadId } ?: return@update cur
+                    userPickedAgent.set(true)
+                    cur.copy(
+                        tab = QuickCodeTab.VOICE,
+                        selectedAgent = target.agent,
+                        activeThreadId = target.id,
+                        chatMessages = target.messages,
+                        pendingAttachments = emptyList(),
+                        chatThreads = allThreads,
+                    )
+                }
+                persistStateSnapshot()
+            }
+            is QuickCodeIntent.DeleteChatThread -> {
+                _snapshot.update { cur ->
+                    val remaining = cur.chatThreads.filterNot { it.id == intent.threadId }
+                    if (cur.activeThreadId == intent.threadId) {
+                        val next = remaining.firstOrNull() ?: ChatThreadUi(
+                            id = "thread-${System.currentTimeMillis()}",
+                            title = "New Chat",
+                            agent = cur.selectedAgent,
+                            updatedAt = nowHhMm(),
+                        )
+                        cur.copy(
+                            activeThreadId = next.id,
+                            selectedAgent = next.agent,
+                            chatMessages = next.messages,
+                            chatThreads = remaining.ifEmpty { listOf(next) },
+                        )
+                    } else {
+                        cur.copy(chatThreads = remaining)
+                    }
+                }
+                persistStateSnapshot()
+            }
+            is QuickCodeIntent.DeleteChatMessage -> {
+                _snapshot.update { cur ->
+                    val nextMsgs = cur.chatMessages.filterNot { it.id == intent.messageId }
+                    val updated = cur.copy(chatMessages = nextMsgs)
+                    updated.copy(chatThreads = syncActiveThread(updated, nextMsgs))
+                }
+                persistStateSnapshot()
+            }
+            is QuickCodeIntent.RetryChatMessage -> scope.launch {
+                val curMsgs = _snapshot.value.chatMessages
+                val idx = curMsgs.indexOfFirst { it.id == intent.messageId }
+                if (idx >= 0) {
+                    val userPrompt = (idx downTo 0)
+                        .map { curMsgs[it] }
+                        .firstOrNull { it.role == ChatRole.USER && it.text.isNotBlank() }
+                        ?.text
+                    if (!userPrompt.isNullOrBlank()) {
+                        sendPrompt(userPrompt)
+                    }
+                }
+            }
+            is QuickCodeIntent.ShowUserNotice -> _snapshot.update { it.copy(userNotice = intent.message) }
+            is QuickCodeIntent.ClearUserNotice -> _snapshot.update { it.copy(userNotice = "") }
             is QuickCodeIntent.RefreshAll -> scope.launch {
                 syncDiskTruth()
                 refreshInternalTelemetry()
@@ -322,6 +468,18 @@ internal class QuickCodeGateway(
                 _snapshot.update { it.copy(fileStatus = "Deleted ${intent.relPath}") }
                 refreshFiles(_snapshot.value.currentDir)
             }
+            is QuickCodeIntent.CreateWorkspaceFolder -> {
+                val target = if (_snapshot.value.currentDir.isBlank()) intent.relPath.trim().trim('/') else "${_snapshot.value.currentDir}/${intent.relPath.trim().trim('/')}"
+                studioEngine.createFolder(target).fold(
+                    onSuccess = {
+                        _snapshot.update { it.copy(fileStatus = "Created folder $target") }
+                        refreshFiles(_snapshot.value.currentDir)
+                    },
+                    onFailure = { err ->
+                        _snapshot.update { it.copy(fileStatus = "Folder error: ${err.message}") }
+                    },
+                )
+            }
             is QuickCodeIntent.GitRefresh -> scope.launch {
                 val gs = studioEngine.inspectGit()
                 _snapshot.update { it.copy(git = gs) }
@@ -343,6 +501,12 @@ internal class QuickCodeGateway(
                 val gs = studioEngine.gitConfigureGitHub(intent.remoteUrl, intent.userName, intent.userEmail, intent.token)
                 _snapshot.update { it.copy(git = gs.copy(busy = false)) }
             }
+            is QuickCodeIntent.GitClone -> scope.launch {
+                _snapshot.update { it.copy(git = it.git.copy(busy = true)) }
+                val gs = studioEngine.gitClone(intent.repoUrl, intent.targetDir)
+                _snapshot.update { it.copy(git = gs.copy(busy = false)) }
+                refreshFiles(_snapshot.value.currentDir)
+            }
             is QuickCodeIntent.GitPull -> scope.launch {
                 _snapshot.update { it.copy(git = it.git.copy(busy = true)) }
                 val gs = studioEngine.gitPull()
@@ -357,6 +521,11 @@ internal class QuickCodeGateway(
             is QuickCodeIntent.OpenGitHubTokenPage -> {
                 openUrlInBrowser("https://github.com/settings/tokens/new?scopes=repo&description=QuickCode")
             }
+            is QuickCodeIntent.PtyStart -> pty.ensureStarted()
+            is QuickCodeIntent.PtySend -> pty.writeLine(intent.command)
+            is QuickCodeIntent.PtyCtrlC -> pty.sendCtrlC()
+            is QuickCodeIntent.PtyStop -> pty.stop()
+            is QuickCodeIntent.ConfigureChannels -> scope.launch { configureChannels(intent) }
             is QuickCodeIntent.RefreshAdbShizuku -> refreshAdbShizukuState()
             is QuickCodeIntent.OpenShizukuApp -> internalPhone.openShizukuApp()
             is QuickCodeIntent.OpenWirelessDebugging -> internalPhone.openWirelessDebugging()
@@ -481,6 +650,11 @@ internal class QuickCodeGateway(
 
     private fun observeFlows() {
         scope.launch {
+            pty.state.collect { ptyState ->
+                _snapshot.update { it.copy(pty = ptyState) }
+            }
+        }
+        scope.launch {
             var lastDigestSent = ""
             var lastScreenPushMs = 0L
             QuickCodeAccessibilityService.state.collect { acc ->
@@ -543,17 +717,15 @@ internal class QuickCodeGateway(
 
     private fun refreshInternalTelemetry() {
         val t = internalPhone.telemetryJson()
-        val preferred = listOf("Settings", "Chrome", "Camera", "Files", "Clock", "Messages", "Gallery", "Phone")
-        val apps = runCatching {
-            internalPhone.listLaunchableApps()
-                .map { it.label }
-                .distinct()
-                .sortedWith(compareBy<String> { lbl ->
-                    val idx = preferred.indexOfFirst { lbl.equals(it, ignoreCase = true) || lbl.contains(it, ignoreCase = true) }
-                    if (idx >= 0) idx else 100
-                }.thenBy { it.lowercase() })
-                .take(12)
-        }.getOrDefault(emptyList())
+        val preferred = listOf("Settings", "Chrome", "Camera", "Files", "Clock", "Messages", "Gallery", "Phone", "Telegram", "WhatsApp")
+        val allApps = runCatching { internalPhone.listLaunchableApps().map { it.label }.distinct() }.getOrDefault(emptyList())
+        cachedAppNames = allApps.sortedBy { it.lowercase() }.take(30)
+        val apps = allApps
+            .sortedWith(compareBy<String> { lbl ->
+                val idx = preferred.indexOfFirst { lbl.equals(it, ignoreCase = true) || lbl.contains(it, ignoreCase = true) }
+                if (idx >= 0) idx else 100
+            }.thenBy { it.lowercase() })
+            .take(12)
         _snapshot.update {
             it.copy(
                 internalPhone = it.internalPhone.copy(
@@ -698,6 +870,7 @@ internal class QuickCodeGateway(
         val prevChat = _snapshot.value.chatMessages
         val openCodeRaw = runCatching { getDaemon("/api/opencode/config") }.getOrNull()
         val agyCfgRaw = runCatching { getDaemon("/api/agy/config") }.getOrNull()
+        val channelsRaw = runCatching { getDaemon("/api/channels/config") }.getOrNull()
 
         if (agentsRaw != null) {
             runCatching {
@@ -857,6 +1030,21 @@ internal class QuickCodeGateway(
                 }
             }
         }
+        if (channelsRaw != null) {
+            runCatching {
+                val cj = JSONObject(channelsRaw)
+                _snapshot.update { cur ->
+                    cur.copy(
+                        channels = cur.channels.copy(
+                            telegramConfigured = cj.optBoolean("telegram_configured", cur.channels.telegramConfigured),
+                            telegramChatId = cj.optString("telegram_chat_id", cur.channels.telegramChatId),
+                            webhookConfigured = cj.optBoolean("webhook_configured", cur.channels.webhookConfigured),
+                            webhookUrl = cj.optString("webhook_url", cur.channels.webhookUrl),
+                        ),
+                    )
+                }
+            }
+        }
         syncKeepAliveService()
     }
 
@@ -879,12 +1067,14 @@ internal class QuickCodeGateway(
                         activeModel = cleanModel.ifBlank { cur.openCode.activeModel },
                         mode = intent.mode.ifBlank { cur.openCode.mode },
                     ),
+                    userNotice = "Saved OpenCode settings",
                 )
             }
             persistStateSnapshot()
             refreshDaemonState(probeVersions = false)
         }.onFailure { err ->
             Log.w(TAG, "OpenCode config failed: ${err.message}")
+            _snapshot.update { it.copy(userNotice = "OpenCode save failed: ${err.message}") }
         }
     }
 
@@ -903,12 +1093,46 @@ internal class QuickCodeGateway(
                         mode = intent.mode.ifBlank { cur.agyConfig.mode },
                         voiceName = intent.voiceName.ifBlank { cur.agyConfig.voiceName },
                     ),
+                    userNotice = "Saved Antigravity settings",
                 )
             }
             persistStateSnapshot()
             refreshDaemonState(probeVersions = false)
         }.onFailure { err ->
             Log.w(TAG, "Agy config failed: ${err.message}")
+            _snapshot.update { it.copy(userNotice = "Antigravity save failed: ${err.message}") }
+        }
+    }
+
+    private fun configureChannels(intent: QuickCodeIntent.ConfigureChannels) {
+        runCatching {
+            val body = JSONObject()
+                .put("telegram_bot_token", intent.telegramToken.trim())
+                .put("telegram_chat_id", intent.telegramChatId.trim())
+                .put("webhook_url", intent.webhookUrl.trim())
+                .toString()
+            val raw = postDaemon("/api/channels/config", body)
+            val cj = JSONObject(raw)
+            _snapshot.update { cur ->
+                cur.copy(
+                    channels = cur.channels.copy(
+                        telegramConfigured = cj.optBoolean("telegram_configured", false),
+                        telegramChatId = cj.optString("telegram_chat_id", intent.telegramChatId.trim()),
+                        webhookConfigured = cj.optBoolean("webhook_configured", false),
+                        webhookUrl = cj.optString("webhook_url", intent.webhookUrl.trim()),
+                        statusText = "Saved channel configuration",
+                    ),
+                    userNotice = "Saved Telegram/Webhook channels",
+                )
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Channel config failed: ${err.message}")
+            _snapshot.update {
+                it.copy(
+                    channels = it.channels.copy(statusText = "Save failed: ${err.message}"),
+                    userNotice = "Channel save failed: ${err.message}",
+                )
+            }
         }
     }
 
@@ -1113,6 +1337,7 @@ internal class QuickCodeGateway(
             refreshDaemonState(probeVersions = false)
         }
         voiceActionRouter.reset()
+        synchronized(agentVoiceTurnBuf) { agentVoiceTurnBuf.setLength(0) }
         voiceDelegatedTitles.clear()
         voiceReportedTaskIds.clear()
         val latestHub = _snapshot.value.agyHub
@@ -1124,10 +1349,16 @@ internal class QuickCodeGateway(
             personaProvider = { QuickCodeVoicePersona.buildInstructions(buildVoiceContext()) },
             callbacks = VoiceCallCallbacks(
                 onPhase = { phase, detail ->
+                    if (phase == VoicePhase.INTERRUPTED || phase == VoicePhase.LISTENING) {
+                        synchronized(agentVoiceTurnBuf) { agentVoiceTurnBuf.setLength(0) }
+                    }
                     _snapshot.update { it.copy(voicePhase = phase, voiceStatusText = detail) }
                 },
                 onUserTranscript = { text, isFinal ->
                     val clean = text.trim()
+                    if (isFinal) {
+                        synchronized(agentVoiceTurnBuf) { agentVoiceTurnBuf.setLength(0) }
+                    }
                     val statusVal = if (isFinal) "voice" else "voice-interim"
                     _snapshot.update { cur ->
                         val last = cur.chatMessages.lastOrNull()
@@ -1138,7 +1369,7 @@ internal class QuickCodeGateway(
                                 (!isFinal && (clean.startsWith(last.text) || last.text.startsWith(clean))))
                         val updated = when {
                             clean.isEmpty() -> cur.chatMessages
-                            updatePrevious && last != null -> cur.chatMessages.dropLast(1) + last.copy(
+                            last != null && updatePrevious -> cur.chatMessages.dropLast(1) + last.copy(
                                 text = clean,
                                 timestamp = nowHhMm(),
                                 status = statusVal,
@@ -1151,7 +1382,7 @@ internal class QuickCodeGateway(
                                 text = clean,
                                 timestamp = nowHhMm(),
                                 status = statusVal,
-                            )).takeLast(60)
+                            )).takeLast(120)
                         }
                         cur.copy(userTranscript = text, chatMessages = updated)
                     }
@@ -1163,17 +1394,24 @@ internal class QuickCodeGateway(
                     }
                 },
                 onAgentTranscript = { text ->
-                    val clean = VoiceActionRouter.stripControlTags(text)
+                    val fullTurn = synchronized(agentVoiceTurnBuf) {
+                        val cur = agentVoiceTurnBuf.toString()
+                        val merged = when {
+                            cur.isEmpty() -> text
+                            text.startsWith(cur) -> text
+                            cur.endsWith(text) -> cur
+                            else -> cur.trimEnd() + " " + text.trimStart()
+                        }
+                        agentVoiceTurnBuf.setLength(0)
+                        agentVoiceTurnBuf.append(merged)
+                        merged
+                    }
+                    val clean = VoiceActionRouter.stripControlTags(fullTurn)
                     _snapshot.update { cur ->
                         val last = cur.chatMessages.lastOrNull()
                         val updated = if (clean.isNotEmpty()) {
                             if (last != null && last.role == ChatRole.ASSISTANT && last.senderLabel == "Gemini Live Voice" && last.status == "voice") {
-                                val merged = when {
-                                    clean.startsWith(last.text) -> clean
-                                    last.text.endsWith(clean) -> last.text
-                                    else -> "${last.text.trimEnd()} ${clean.trimStart()}"
-                                }
-                                cur.chatMessages.dropLast(1) + last.copy(text = merged, timestamp = nowHhMm())
+                                cur.chatMessages.dropLast(1) + last.copy(text = clean, timestamp = nowHhMm())
                             } else {
                                 (cur.chatMessages + ChatMessageUi(
                                     id = nextMsgId(),
@@ -1182,14 +1420,14 @@ internal class QuickCodeGateway(
                                     text = clean,
                                     timestamp = nowHhMm(),
                                     status = "voice",
-                                )).takeLast(60)
+                                )).takeLast(120)
                             }
                         } else {
                             cur.chatMessages
                         }
                         cur.copy(agentTranscript = clean, chatMessages = updated)
                     }
-                    val directives = voiceActionRouter.routeModelDirective(text)
+                    val directives = voiceActionRouter.routeModelDirective(fullTurn)
                     if (directives.isNotEmpty()) {
                         scope.launch {
                             directives.forEach { act -> executeVoiceAction(act) }
@@ -1217,70 +1455,104 @@ internal class QuickCodeGateway(
         }
     }
 
+    private fun notifyVoiceActionResult(summary: String) {
+        if (voice.isRunning) {
+            voice.sendTypedTurn("[ACTION_RESULT] $summary")
+            voice.sendSetupUpdate(QuickCodeVoicePersona.buildInstructions(buildVoiceContext()))
+        }
+    }
+
     private suspend fun executeVoiceAction(action: VoiceAction) {
         when (action) {
             is VoiceAction.OpenApp -> {
                 val res = internalPhone.openApp(action.query)
                 val summary = res.fold(
-                    onSuccess = { "Opened ${it.label}" },
+                    onSuccess = { "Opened ${it.label} (${it.packageName})" },
                     onFailure = { "Could not open ${action.query}: ${it.message}" },
                 )
                 appendSystemActionMessage(summary, ok = res.isSuccess)
-                if (voice.isRunning) {
-                    voice.sendSetupUpdate(QuickCodeVoicePersona.buildInstructions(buildVoiceContext()))
+                notifyVoiceActionResult(summary)
+            }
+            is VoiceAction.SwitchTab -> {
+                val tab = when (action.tab.trim().lowercase()) {
+                    "phone", "automation" -> QuickCodeTab.PHONE
+                    "files", "studio", "git" -> QuickCodeTab.STUDIO
+                    "agents", "mcp" -> QuickCodeTab.AGENTS
+                    else -> QuickCodeTab.VOICE
                 }
+                _snapshot.update { it.copy(tab = tab) }
+                val summary = "Switched QuickCode to ${tab.label} tab"
+                appendSystemActionMessage(summary, ok = true)
+                notifyVoiceActionResult(summary)
             }
             is VoiceAction.PhoneNav -> {
                 val svc = QuickCodeAccessibilityService.instance
                 if (svc == null) {
-                    appendSystemActionMessage("Accessibility off — enable QuickCode Smart Automation in Phone tab", ok = false)
+                    val err = "Accessibility off — enable QuickCode Smart Automation in Phone tab"
+                    appendSystemActionMessage(err, ok = false)
+                    notifyVoiceActionResult(err)
                     return
                 }
                 val res = svc.findActAndProve(action = action.action)
-                appendSystemActionMessage(res.fold({ "Executed ${action.action}: $it" }, { it.message ?: "Action failed" }), ok = res.isSuccess)
+                val summary = res.fold({ "Executed ${action.action}: $it" }, { it.message ?: "Action failed" })
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
             }
             is VoiceAction.Scroll -> {
                 val svc = QuickCodeAccessibilityService.instance
                 if (svc == null) {
-                    appendSystemActionMessage("Accessibility off — cannot scroll", ok = false)
+                    val err = "Accessibility off — cannot scroll"
+                    appendSystemActionMessage(err, ok = false)
+                    notifyVoiceActionResult(err)
                     return
                 }
                 val res = svc.findActAndProve(action = action.direction)
-                appendSystemActionMessage(res.fold({ "Scrolled (${action.direction})" }, { it.message ?: "Scroll failed" }), ok = res.isSuccess)
+                val summary = res.fold({ "Scrolled (${action.direction})" }, { it.message ?: "Scroll failed" })
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
             }
             is VoiceAction.TapText -> {
                 val svc = QuickCodeAccessibilityService.instance
                 if (svc == null) {
-                    appendSystemActionMessage("Accessibility off — cannot tap '${action.query}'", ok = false)
+                    val err = "Accessibility off — cannot tap '${action.query}'"
+                    appendSystemActionMessage(err, ok = false)
+                    notifyVoiceActionResult(err)
                     return
                 }
                 val (idx, q) = VoiceActionRouter.parseTargetIndex(action.query)
                 val res = svc.findActAndProve(action = "click", targetIndex = idx, query = q)
-                appendSystemActionMessage(res.fold({ "Tapped '${action.query}'" }, { it.message ?: "Tap failed" }), ok = res.isSuccess)
+                val summary = res.fold({ "Tapped '${action.query}': $it" }, { it.message ?: "Tap failed" })
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
             }
             is VoiceAction.TapAt -> {
                 val svc = QuickCodeAccessibilityService.instance
                 if (svc == null) {
-                    appendSystemActionMessage("Accessibility off — cannot tap screen", ok = false)
+                    val err = "Accessibility off — cannot tap screen"
+                    appendSystemActionMessage(err, ok = false)
+                    notifyVoiceActionResult(err)
                     return
                 }
                 val coords = "${action.x.toInt()},${action.y.toInt()}"
                 val res = svc.findActAndProve(action = "tap_xy", query = coords)
-                appendSystemActionMessage(res.fold({ "Tapped ($coords)" }, { it.message ?: "Tap failed" }), ok = res.isSuccess)
+                val summary = res.fold({ "Tapped ($coords)" }, { it.message ?: "Tap failed" })
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
             }
             is VoiceAction.TypeText -> {
                 val svc = QuickCodeAccessibilityService.instance
                 if (svc == null) {
-                    appendSystemActionMessage("Accessibility off — cannot type into field", ok = false)
+                    val err = "Accessibility off — cannot type into field"
+                    appendSystemActionMessage(err, ok = false)
+                    notifyVoiceActionResult(err)
                     return
                 }
                 val (idx, q) = VoiceActionRouter.parseTargetIndex(action.query)
                 val res = svc.findActAndProve(action = "type", targetIndex = idx, query = q, text = action.text)
                 val targetDesc = action.query?.let { "'$it'" } ?: "active field"
-                appendSystemActionMessage(
-                    res.fold({ "Updated $targetDesc -> \"${action.text}\"" }, { it.message ?: "Type failed" }),
-                    ok = res.isSuccess,
-                )
+                val summary = res.fold({ "Updated $targetDesc -> \"${action.text}\"" }, { it.message ?: "Type failed" })
+                appendSystemActionMessage(summary, ok = res.isSuccess)
+                notifyVoiceActionResult(summary)
             }
             is VoiceAction.ReadScreen -> {
                 val svc = QuickCodeAccessibilityService.instance
@@ -1443,6 +1715,7 @@ internal class QuickCodeGateway(
             agyLoggedIn = snap.agyHub.loggedIn,
             daemonHealthy = snap.runtime.daemonHealthy,
             localTime = nowHhMm(),
+            installedAppNames = cachedAppNames,
         )
     }
 
@@ -1591,7 +1864,12 @@ internal class QuickCodeGateway(
                         "arguments",
                         JSONObject()
                             .put("agent", target.id)
-                            .put("workspace", "/root/workspace")
+                            .put(
+                                "workspace",
+                                _snapshot.value.currentDir.trim().trimStart('/').let {
+                                    if (it.isEmpty()) "/root/workspace" else "/root/workspace/$it"
+                                },
+                            )
                             .put("prompt", agentPrompt),
                     ),
             )

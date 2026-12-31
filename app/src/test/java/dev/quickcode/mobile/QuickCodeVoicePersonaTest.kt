@@ -27,6 +27,7 @@ class QuickCodeVoicePersonaTest {
                 agyLoggedIn = true,
                 daemonHealthy = true,
                 localTime = "16:25",
+                installedAppNames = listOf("Telegram", "Chrome", "Settings"),
             ),
         )
 
@@ -44,6 +45,8 @@ class QuickCodeVoicePersonaTest {
         assertTrue(instructions.contains("Usable worker agents"))
         assertTrue(instructions.contains("DELEGATE_TASK"))
         assertTrue(instructions.contains("Live screen elements: #0 Search [edit @300,150]"))
+        assertTrue(instructions.contains("Installed launcher apps on this phone: Telegram, Chrome, Settings"))
+        assertTrue(instructions.contains("IMPORTANT EXECUTION RULE"))
 
         assertFalse(instructions.contains("Docs", ignoreCase = true))
         assertFalse(instructions.contains("Sheets", ignoreCase = true))

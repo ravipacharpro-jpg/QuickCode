@@ -12,6 +12,7 @@ internal sealed interface VoiceAction {
     data class TapText(val query: String) : VoiceAction
     data class TapAt(val x: Float, val y: Float) : VoiceAction
     data class TypeText(val query: String?, val text: String) : VoiceAction
+    data class SwitchTab(val tab: String) : VoiceAction
     data object ReadScreen : VoiceAction
     data class DelegateCoding(val prompt: String) : VoiceAction
     data class DelegateStructuredTask(
@@ -30,7 +31,7 @@ internal sealed interface VoiceAction {
 internal class VoiceActionRouter {
     private var lastKey: String = ""
     private var lastDispatchMs: Long = 0L
-    private val handledDirectives = LinkedHashSet<String>()
+    private val recentDirectives = LinkedHashMap<String, Long>()
 
     fun routeUserUtterance(transcript: String, nowMs: Long = System.currentTimeMillis()): VoiceAction? {
         val action = parseUserUtterance(transcript) ?: return null
@@ -44,15 +45,21 @@ internal class VoiceActionRouter {
     }
 
     /**
-     * Parses completed `[DELEGATE_TASK ...]` or `[ACTION:...]` directives from streaming
-     * Gemini Live transcripts and ensures each complete directive fires only once.
+     * Parses completed `[DELEGATE_TASK ...]` or `[ACTION:...]` directives from accumulated
+     * Gemini Live transcripts and avoids duplicate triggers within a single turn/cooldown.
      */
-    fun routeModelDirective(transcript: String): List<VoiceAction> {
+    fun routeModelDirective(transcript: String, nowMs: Long = System.currentTimeMillis()): List<VoiceAction> {
         val found = parseAllModelDirectives(transcript)
         if (found.isEmpty()) return emptyList()
         val fresh = mutableListOf<VoiceAction>()
         for ((sig, action) in found) {
-            if (handledDirectives.add(sig)) {
+            val prevMs = recentDirectives[sig]
+            if (prevMs == null || (nowMs - prevMs) >= DIRECTIVE_COOLDOWN_MS) {
+                recentDirectives[sig] = nowMs
+                if (recentDirectives.size > 48) {
+                    val oldest = recentDirectives.keys.firstOrNull()
+                    if (oldest != null) recentDirectives.remove(oldest)
+                }
                 fresh += action
             }
         }
@@ -62,23 +69,25 @@ internal class VoiceActionRouter {
     fun reset() {
         lastKey = ""
         lastDispatchMs = 0L
-        handledDirectives.clear()
+        recentDirectives.clear()
     }
 
     companion object {
         private const val DEDUPE_WINDOW_MS = 3500L
+        private const val DIRECTIVE_COOLDOWN_MS = 4500L
 
         private val openRegexEn = Regex("""^(?:please\s+)?(?:open|launch|start)\s+(?:the\s+)?(.+?)(?:\s+app)?[.!?]*$""", RegexOption.IGNORE_CASE)
-        private val openRegexHi = Regex("""^(.+?)\s+(?:app\s+)?(?:kholo|khol\s+do|chala\s+do|open\s+karo|launch\s+karo)[.!?]*$""", RegexOption.IGNORE_CASE)
-        private val tapRegex = Regex("""^(?:tap|click|press)\s+(?:on\s+)?(.+?)[.!?]*$""", RegexOption.IGNORE_CASE)
+        private val openRegexHi = Regex("""^(?:please\s+)?(.+?)\s+(?:app\s+)?(?:kholo|khol\s+do|khol\s+de|kholna|chala\s+do|chalao|open\s+karo|launch\s+karo)[.!?]*$""", RegexOption.IGNORE_CASE)
+        private val tapRegex = Regex("""^(?:tap|click|press|select)\s+(?:on\s+)?(.+?)[.!?]*$""", RegexOption.IGNORE_CASE)
         private val delegateTagRegex = Regex(
             """\[DELEGATE_TASK(?:\s+([^\]]*))?\](.*?)\[/DELEGATE_TASK\]""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
         )
         private val actionTagRegex = Regex(
-            """\[ACTION:(open_app|nav|scroll|tap|tap_xy|type|read_screen|delegate)\|([^\]]*)\]""",
+            """\[ACTION:(open_app|nav|scroll|tap|tap_xy|type|read_screen|switch_tab|delegate)\|([^\]]*)\]""",
             RegexOption.IGNORE_CASE,
         )
+        private val incompleteTagTailRegex = Regex("""\[(?:ACTION|DELEGATE_TASK|/DELEGATE_TASK)[^\]]*$""", RegexOption.IGNORE_CASE)
 
         fun parseUserUtterance(transcript: String): VoiceAction? {
             val clean = transcript.trim()
@@ -86,15 +95,26 @@ internal class VoiceActionRouter {
             val lower = clean.lowercase(Locale.ROOT)
 
             when {
-                lower in setOf("go back", "back", "piche jao", "back karo") -> return VoiceAction.PhoneNav("back")
-                lower in setOf("go home", "home screen", "home jao", "home karo") -> return VoiceAction.PhoneNav("home")
-                lower in setOf("open recents", "recents", "recent apps") -> return VoiceAction.PhoneNav("recents")
-                lower == "scroll down" || lower == "niche scroll karo" || lower == "neeche scroll karo" ->
+                lower in setOf("go back", "back", "piche jao", "peeche jao", "back karo", "wapas jao") ->
+                    return VoiceAction.PhoneNav("back")
+                lower in setOf("go home", "home screen", "home jao", "home karo", "home pe jao") ->
+                    return VoiceAction.PhoneNav("home")
+                lower in setOf("open recents", "recents", "recent apps") ->
+                    return VoiceAction.PhoneNav("recents")
+                lower in setOf("scroll down", "niche scroll karo", "neeche scroll karo", "neeche jao", "niche karo") ->
                     return VoiceAction.Scroll("scroll_down")
-                lower == "scroll up" || lower == "upar scroll karo" ->
+                lower in setOf("scroll up", "upar scroll karo", "oopar scroll karo", "upar jao") ->
                     return VoiceAction.Scroll("scroll_up")
-                lower in setOf("what is on screen", "what's on screen", "read screen", "screen padho", "screen pe kya hai") ->
+                lower in setOf("what is on screen", "what's on screen", "read screen", "screen padho", "screen pe kya hai", "screen check karo") ->
                     return VoiceAction.ReadScreen
+                lower in setOf("open phone tab", "phone tab kholo", "phone tab") ->
+                    return VoiceAction.SwitchTab("phone")
+                lower in setOf("open files tab", "files tab kholo", "files kholo", "git kholo") ->
+                    return VoiceAction.SwitchTab("studio")
+                lower in setOf("open agents tab", "agents tab kholo", "agents kholo") ->
+                    return VoiceAction.SwitchTab("agents")
+                lower in setOf("open chat tab", "chat tab kholo", "chat kholo") ->
+                    return VoiceAction.SwitchTab("voice")
             }
 
             if (lower.contains("morning brief") || lower.contains("daily brief")) {
@@ -172,6 +192,7 @@ internal class VoiceActionRouter {
                     "tap_xy" -> parseTapAt(arg)
                     "type" -> parseTypeArg(arg)
                     "read_screen" -> VoiceAction.ReadScreen
+                    "switch_tab" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.SwitchTab(it) }
                     "delegate" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.DelegateCoding(it) }
                     else -> null
                 }
@@ -182,10 +203,11 @@ internal class VoiceActionRouter {
             return out
         }
 
-        /** Removes control tags from assistant voice captions while preserving clean spoken text. */
+        /** Removes control tags and incomplete trailing tag prefixes from assistant voice captions. */
         fun stripControlTags(text: String): String =
             text.replace(delegateTagRegex, "")
                 .replace(actionTagRegex, "")
+                .replace(incompleteTagTailRegex, "")
                 .replace(Regex("""[ \t]{2,}"""), " ")
                 .trim()
 

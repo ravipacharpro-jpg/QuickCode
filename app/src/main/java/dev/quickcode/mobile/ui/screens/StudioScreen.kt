@@ -1,5 +1,6 @@
 package dev.quickcode.mobile.ui.screens
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -12,21 +13,28 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +75,8 @@ internal fun StudioScreen(
     val runtimeReady = state.runtime.phase == BootstrapPhase.READY
     var showEditorSheet by remember { mutableStateOf(false) }
     var editorNewMode by remember { mutableStateOf(false) }
+    var showFolderSheet by remember { mutableStateOf(false) }
+    var showPtySheet by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -126,6 +136,12 @@ internal fun StudioScreen(
                     }
                     IconButton(
                         modifier = Modifier.size(36.dp),
+                        onClick = { showFolderSheet = true },
+                    ) {
+                        Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New Folder", tint = QuickCodeColors.Cyan)
+                    }
+                    IconButton(
+                        modifier = Modifier.size(36.dp),
                         onClick = {
                             editorNewMode = true
                             showEditorSheet = true
@@ -133,6 +149,19 @@ internal fun StudioScreen(
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = "New File", tint = QuickCodeColors.Accent)
                     }
+                }
+                IconButton(
+                    modifier = Modifier.size(36.dp),
+                    onClick = {
+                        showPtySheet = true
+                        if (!state.pty.running && runtimeReady) dispatch(QuickCodeIntent.PtyStart)
+                    },
+                ) {
+                    Icon(
+                        Icons.Rounded.Terminal,
+                        contentDescription = "Terminal",
+                        tint = if (state.pty.running) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
+                    )
                 }
                 IconButton(
                     modifier = Modifier.size(36.dp),
@@ -316,6 +345,121 @@ internal fun StudioScreen(
             }
         }
     }
+
+    if (showFolderSheet) {
+        var folderName by remember { mutableStateOf("") }
+        ModalBottomSheet(
+            onDismissRequest = { showFolderSheet = false },
+            containerColor = QuickCodeColors.SurfaceCard,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
+                    .padding(bottom = 24.dp)
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("New Folder", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    label = { Text("Folder name inside current directory") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                Button(
+                    modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.ControlH),
+                    enabled = folderName.isNotBlank(),
+                    onClick = {
+                        dispatch(QuickCodeIntent.CreateWorkspaceFolder(folderName))
+                        showFolderSheet = false
+                    },
+                ) { Text("Create Folder") }
+            }
+        }
+    }
+
+    if (showPtySheet) {
+        var shellCmd by remember { mutableStateOf("") }
+        val ptyScroll = rememberScrollState()
+        LaunchedEffect(state.pty.transcript) {
+            ptyScroll.animateScrollTo(ptyScroll.maxValue)
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showPtySheet = false },
+            containerColor = QuickCodeColors.SurfaceCard,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = QuickCodeSpace.ScreenH, vertical = 8.dp)
+                    .padding(bottom = 24.dp)
+                    .imePadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("PRoot Terminal", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
+                    Text(
+                        text = if (state.pty.running) "LIVE" else "STOPPED",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (state.pty.running) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
+                    )
+                }
+                Surface(
+                    color = QuickCodeColors.Obsidian,
+                    border = QuickCodeCardDefaults.Border,
+                    shape = QuickCodeCardDefaults.CompactShape,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 240.dp),
+                ) {
+                    Text(
+                        text = state.pty.transcript,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = QuickCodeColors.InkPrimary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(ptyScroll)
+                            .padding(10.dp),
+                    )
+                }
+                OutlinedTextField(
+                    value = shellCmd,
+                    onValueChange = { shellCmd = it },
+                    label = { Text("Shell command (e.g. ls -la, git status)") },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
+                        enabled = runtimeReady && shellCmd.isNotBlank(),
+                        onClick = {
+                            if (!state.pty.running) dispatch(QuickCodeIntent.PtyStart)
+                            dispatch(QuickCodeIntent.PtySend(shellCmd))
+                            shellCmd = ""
+                        },
+                    ) { Text("Run") }
+                    OutlinedButton(
+                        modifier = Modifier.height(QuickCodeSpace.CompactControlH),
+                        enabled = state.pty.running,
+                        onClick = { dispatch(QuickCodeIntent.PtyCtrlC) },
+                    ) { Text("Ctrl+C") }
+                    OutlinedButton(
+                        modifier = Modifier.height(QuickCodeSpace.CompactControlH),
+                        enabled = runtimeReady,
+                        onClick = {
+                            if (state.pty.running) dispatch(QuickCodeIntent.PtyStop) else dispatch(QuickCodeIntent.PtyStart)
+                        },
+                    ) { Text(if (state.pty.running) "Stop" else "Start") }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -323,6 +467,9 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
     val context = LocalContext.current
     var commitMsg by remember { mutableStateOf("") }
     var remoteUrl by remember(state.git.remoteUrl) { mutableStateOf(state.git.remoteUrl) }
+    var userName by remember(state.git.userName) { mutableStateOf(state.git.userName) }
+    var userEmail by remember(state.git.userEmail) { mutableStateOf(state.git.userEmail) }
+    var cloneUrl by remember { mutableStateOf("") }
     var tokenInput by remember { mutableStateOf("") }
     var showGitHubCard by remember { mutableStateOf(false) }
 
@@ -388,10 +535,26 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
                                     modifier = Modifier.fillMaxWidth(),
                                     singleLine = true,
                                 )
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = userName,
+                                        onValueChange = { userName = it },
+                                        label = { Text("Author Name") },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true,
+                                    )
+                                    OutlinedTextField(
+                                        value = userEmail,
+                                        onValueChange = { userEmail = it },
+                                        label = { Text("Author Email") },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true,
+                                    )
+                                }
                                 OutlinedTextField(
                                     value = tokenInput,
                                     onValueChange = { tokenInput = it },
-                                    label = { Text(if (state.git.hasToken) "Personal Token (saved)" else "Personal Access Token") },
+                                    label = { Text(if (state.git.hasToken) "Personal Token (saved encrypted)" else "Personal Access Token") },
                                     visualTransformation = PasswordVisualTransformation(),
                                     modifier = Modifier.fillMaxWidth(),
                                     singleLine = true,
@@ -414,12 +577,42 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
                                     Button(
                                         modifier = Modifier.weight(1f).height(QuickCodeSpace.CompactControlH),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        enabled = runtimeReady && !state.git.busy && (remoteUrl.isNotBlank() || tokenInput.isNotBlank()),
+                                        enabled = runtimeReady && !state.git.busy && (remoteUrl.isNotBlank() || tokenInput.isNotBlank() || userName.isNotBlank() || userEmail.isNotBlank()),
                                         onClick = {
-                                            dispatch(QuickCodeIntent.GitSaveRemote(remoteUrl = remoteUrl, token = tokenInput))
+                                            dispatch(
+                                                QuickCodeIntent.GitSaveRemote(
+                                                    remoteUrl = remoteUrl,
+                                                    userName = userName,
+                                                    userEmail = userEmail,
+                                                    token = tokenInput,
+                                                ),
+                                            )
                                             tokenInput = ""
                                         },
                                     ) { Text("Connect", maxLines = 1) }
+                                }
+                                HorizontalDivider(color = QuickCodeColors.SurfaceBorder)
+                                Text("Clone Repo into Subfolder", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.InkMuted)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = cloneUrl,
+                                        onValueChange = { cloneUrl = it },
+                                        label = { Text("https://github.com/org/repo.git") },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true,
+                                    )
+                                    Button(
+                                        modifier = Modifier.height(QuickCodeSpace.CompactControlH),
+                                        enabled = runtimeReady && !state.git.busy && cloneUrl.isNotBlank(),
+                                        onClick = {
+                                            dispatch(QuickCodeIntent.GitClone(cloneUrl))
+                                            cloneUrl = ""
+                                        },
+                                    ) { Text("Clone") }
                                 }
                             }
                         }
@@ -478,12 +671,32 @@ private fun GitSection(state: QuickCodeSnapshot, runtimeReady: Boolean, dispatch
         if (state.gitDiffText.isNotBlank()) {
             item {
                 Surface(color = QuickCodeColors.SurfaceElevated, shape = QuickCodeCardDefaults.CompactShape, border = QuickCodeCardDefaults.Border) {
-                    Text(
-                        text = state.gitDiffText.take(2000),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = QuickCodeColors.InkPrimary,
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    )
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Uncommitted Diff", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.Accent)
+                            OutlinedButton(
+                                modifier = Modifier.height(30.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                onClick = {
+                                    val cm = context.getSystemService(ClipboardManager::class.java)
+                                    cm?.setPrimaryClip(ClipData.newPlainText("git-diff", state.gitDiffText))
+                                },
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Text(" Copy", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Text(
+                            text = state.gitDiffText.take(8000),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = QuickCodeColors.InkPrimary,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }

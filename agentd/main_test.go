@@ -104,4 +104,13 @@ func TestDaemonRoutesAndAuth(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"gemini-2.5-pro"`) || !strings.Contains(rec.Body.String(), `"Kore"`) {
 		t.Fatalf("unexpected agy config response: %s", rec.Body.String())
 	}
+
+	// Shell exec route returns 200 JSON instead of 404
+	shReq := httptest.NewRequest(http.MethodPost, "/api/shell/exec", bytes.NewBufferString(`{"command":"echo quickcode-ok"}`))
+	shReq.Header.Set("Authorization", "Bearer tok-123")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, shReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "quickcode-ok") {
+		t.Fatalf("unexpected /api/shell/exec response (%d): %s", rec.Code, rec.Body.String())
+	}
 }

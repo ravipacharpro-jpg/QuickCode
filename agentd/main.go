@@ -124,6 +124,9 @@ func main() {
 
 func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, inst *installers.Manager, hub *agyhub.Supervisor, manifest *bootstrap.Manifest, rootDir, bridgeURL, bridgeToken string) http.Handler {
 	mcpSrv := mcp.NewServer(reg, ch, manifest, rootDir, bridgeURL, bridgeToken)
+	reg.SetOnTaskFinished(func(t agents.Task) {
+		mcpSrv.BroadcastEvent("notifications/task_finished", t)
+	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -211,7 +214,34 @@ func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, inst *i
 		writeJSON(w, http.StatusAccepted, snap)
 	})
 
-	// OpenCode no-API-key configuration (built-in free models + optional local Ollama + quickcode-mcp)
+	mux.HandleFunc("/api/shell/exec", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Command   string `json:"command"`
+			Workspace string `json:"workspace"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		runCtx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		out, code, err := reg.ExecShell(runCtx, body.Workspace, body.Command)
+		errText := ""
+		if err != nil {
+			errText = err.Error()
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"exit_code": code,
+			"output":    out,
+			"error":     errText,
+		})
+	})
+
+	// OpenCode no-API-key & custom key/mode configuration
 	mux.HandleFunc("/api/opencode/config", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			writeJSON(w, http.StatusOK, reg.GetOpenCodeStatus())
