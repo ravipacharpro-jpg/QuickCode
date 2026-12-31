@@ -147,9 +147,7 @@ internal fun HubScreen(
                 color = QuickCodeColors.SurfaceCard,
                 border = QuickCodeCardDefaults.Border,
                 shape = RoundedCornerShape(999.dp),
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clickable { showControlSheet = true },
+                modifier = Modifier.clickable { showControlSheet = true },
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -158,7 +156,7 @@ internal fun HubScreen(
                 ) {
                     Text(
                         text = if (state.selectedAgent == AgentKind.OPENCODE) {
-                            "OpenCode • ${state.openCode.activeModel.removePrefix("opencode/")}"
+                            "OpenCode • ${shortModelName(state.openCode.activeModel)}"
                         } else {
                             state.selectedAgent.title
                         },
@@ -166,7 +164,7 @@ internal fun HubScreen(
                         color = QuickCodeColors.InkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.widthIn(max = 200.dp),
                     )
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -201,11 +199,7 @@ internal fun HubScreen(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = when {
-                                inCall -> "End"
-                                hub.loggedIn -> "Voice"
-                                else -> "Voice"
-                            },
+                            text = if (inCall) "End" else "Voice",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (inCall) QuickCodeColors.Void else QuickCodeColors.Accent,
                         )
@@ -781,7 +775,21 @@ private fun FormattedChatText(raw: String, baseColor: Color) {
                                     append(" $part ")
                                 }
                             } else {
-                                append(part)
+                                val boldParts = part.split("**")
+                                boldParts.forEachIndexed { b, bp ->
+                                    if (b % 2 == 1 && b < boldParts.lastIndex) {
+                                        withStyle(
+                                            SpanStyle(
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = QuickCodeColors.InkPrimary,
+                                            ),
+                                        ) {
+                                            append(bp)
+                                        }
+                                    } else {
+                                        append(bp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -790,6 +798,11 @@ private fun FormattedChatText(raw: String, baseColor: Color) {
             }
         }
     }
+}
+
+private fun shortModelName(raw: String): String {
+    val trimmed = raw.removePrefix("opencode/").removeSuffix("-free")
+    return if (trimmed.length <= 16) trimmed else trimmed.take(15) + "…"
 }
 
 @Composable

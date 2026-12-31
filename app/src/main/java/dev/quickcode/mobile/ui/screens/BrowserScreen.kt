@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,7 +79,7 @@ internal fun BrowserScreen(
                 modifier = Modifier.size(46.dp),
             ) {
                 IconButton(onClick = { dispatch(QuickCodeIntent.BrowserNavigate(urlInput)) }) {
-                    Icon(Icons.Rounded.ArrowForward, contentDescription = "Go", tint = QuickCodeColors.Void)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "Go", tint = QuickCodeColors.Void)
                 }
             }
             Surface(

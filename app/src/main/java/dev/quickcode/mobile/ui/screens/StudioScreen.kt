@@ -18,10 +18,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AssistChip
@@ -66,6 +67,7 @@ internal fun StudioScreen(
     val runtimeReady = state.runtime.phase == BootstrapPhase.READY
     var showDevSheet by remember { mutableStateOf(false) }
     var showEditorSheet by remember { mutableStateOf(false) }
+    var editorNewMode by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -101,11 +103,19 @@ internal fun StudioScreen(
                         modifier = Modifier.height(34.dp),
                         onClick = { dispatch(QuickCodeIntent.SelectStudioSection(StudioSection.FILES)) },
                     ) { Text("Files", style = MaterialTheme.typography.labelSmall) }
-                } else if (state.currentDir.isNotBlank()) {
+                } else {
+                    if (state.currentDir.isNotBlank()) {
+                        IconButton(onClick = {
+                            val parent = state.currentDir.substringBeforeLast('/', "")
+                            dispatch(QuickCodeIntent.ListDirectory(parent))
+                        }) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Up", tint = QuickCodeColors.InkPrimary) }
+                    }
                     IconButton(onClick = {
-                        val parent = state.currentDir.substringBeforeLast('/', "")
-                        dispatch(QuickCodeIntent.ListDirectory(parent))
-                    }) { Icon(Icons.Rounded.ArrowBack, contentDescription = "Up", tint = QuickCodeColors.InkPrimary) }
+                        editorNewMode = true
+                        showEditorSheet = true
+                    }) {
+                        Icon(Icons.Rounded.Add, contentDescription = "New File", tint = QuickCodeColors.Accent)
+                    }
                 }
                 IconButton(onClick = { dispatch(QuickCodeIntent.ListDirectory(state.currentDir)) }) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = QuickCodeColors.InkMuted)
@@ -144,17 +154,11 @@ internal fun StudioScreen(
                                 Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Workspace empty", style = MaterialTheme.typography.titleSmall, color = QuickCodeColors.InkPrimary)
                                     Text("Create a file or ask your agent in Chat to scaffold a project here.", style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted)
-                                    Button(onClick = { showEditorSheet = true }) { Text("New File") }
+                                    Button(onClick = {
+                                        editorNewMode = true
+                                        showEditorSheet = true
+                                    }) { Text("New File") }
                                 }
-                            }
-                        }
-                    } else {
-                        item {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                OutlinedButton(
-                                    modifier = Modifier.height(34.dp),
-                                    onClick = { showEditorSheet = true },
-                                ) { Text("Edit / New File", style = MaterialTheme.typography.labelSmall) }
                             }
                         }
                     }
@@ -167,6 +171,7 @@ internal fun StudioScreen(
                                 if (entry.isDirectory) {
                                     dispatch(QuickCodeIntent.ListDirectory(entry.relativePath))
                                 } else {
+                                    editorNewMode = false
                                     dispatch(QuickCodeIntent.OpenWorkspaceFile(entry.relativePath))
                                     showEditorSheet = true
                                 }
@@ -178,7 +183,7 @@ internal fun StudioScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Icon(
-                                    imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.InsertDriveFile,
+                                    imageVector = if (entry.isDirectory) Icons.Rounded.Folder else Icons.Rounded.Description,
                                     contentDescription = null,
                                     tint = if (entry.isDirectory) QuickCodeColors.Accent else QuickCodeColors.Cyan,
                                     modifier = Modifier.size(20.dp),
@@ -209,8 +214,12 @@ internal fun StudioScreen(
     }
 
     if (showEditorSheet) {
-        var pathInput by remember(state.openFilePath) { mutableStateOf(state.openFilePath.ifBlank { "notes.md" }) }
-        var editorContent by remember(state.openFilePath, state.openFileContent) { mutableStateOf(state.openFileContent) }
+        var pathInput by remember(editorNewMode, state.openFilePath) {
+            mutableStateOf(if (editorNewMode) "" else state.openFilePath.ifBlank { "notes.md" })
+        }
+        var editorContent by remember(editorNewMode, state.openFilePath, state.openFileContent) {
+            mutableStateOf(if (editorNewMode) "" else state.openFileContent)
+        }
 
         ModalBottomSheet(
             onDismissRequest = { showEditorSheet = false },
