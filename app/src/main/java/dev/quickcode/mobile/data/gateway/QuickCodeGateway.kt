@@ -349,6 +349,8 @@ internal class QuickCodeGateway(
     private fun syncDiskTruth() {
         val agyBin = diskBinaryPath(AgentKind.ANTIGRAVITY)
         val oauthTok = listOf(
+            File(installer.layout.rootfs, "root/.gemini/antigravity-cli/antigravity-oauth-token-unified"),
+            File(installer.layout.rootfs, "root/.gemini/quickcode/antigravity-oauth-token-unified"),
             File(installer.layout.rootfs, "root/.gemini/jetski-standalone-oauth-token-unified"),
             File(installer.layout.rootfs, "root/.gemini/jetski-standalone-oauth-token"),
         ).firstOrNull { it.isFile && it.length() > 0L }

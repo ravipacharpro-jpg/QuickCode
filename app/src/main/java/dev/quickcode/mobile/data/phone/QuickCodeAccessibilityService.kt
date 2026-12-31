@@ -97,12 +97,16 @@ class QuickCodeAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        val pkg = event.packageName?.toString().orEmpty()
-        if (pkg.isNotBlank()) {
-            val insideSelf = (pkg == packageName)
-            mainHandler.post { overlayHost?.setForegroundSuppressed(insideSelf) }
-            if (!insideSelf) {
-                _state.value = _state.value.copy(foregroundPackage = pkg)
+        // Only window-state transitions change which app is foreground; reacting to
+        // every scroll/text event caused overlay view churn and surface recreation.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val pkg = event.packageName?.toString().orEmpty()
+            if (pkg.isNotBlank()) {
+                val insideSelf = (pkg == packageName)
+                mainHandler.post { overlayHost?.setForegroundSuppressed(insideSelf) }
+                if (!insideSelf) {
+                    _state.value = _state.value.copy(foregroundPackage = pkg)
+                }
             }
         }
         snapshotTick.incrementAndGet()

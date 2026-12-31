@@ -107,8 +107,42 @@ func (s *Supervisor) resolveAgy() string {
 func (s *Supervisor) tokenFiles() []string {
 	gemDir := filepath.Join(s.homeDir, ".gemini")
 	return []string{
+		filepath.Join(gemDir, "antigravity-cli", "antigravity-oauth-token-unified"),
+		filepath.Join(gemDir, "quickcode", "antigravity-oauth-token-unified"),
+		filepath.Join(gemDir, "quickcode", "antigravity-oauth-token"),
 		filepath.Join(gemDir, "jetski-standalone-oauth-token-unified"),
 		filepath.Join(gemDir, "jetski-standalone-oauth-token"),
+	}
+}
+
+// hubEnv keeps agy's OAuth app-data dir identical for login and --hub so the
+// voice RAP routes register against the same signed-in session.
+func (s *Supervisor) hubEnv(appData string) []string {
+	env := agents.BuildRuntimeEnv(s.homeDir)
+	gemDir := filepath.Join(s.homeDir, ".gemini")
+	if appData == "quickcode" {
+		env = append(env, "JETSKI_APP_DATA_DIR="+filepath.Join(gemDir, "quickcode"))
+	}
+	return env
+}
+
+// syncVoiceAuth mirrors agy login's unified OAuth token into QuickCode's
+// isolated app-data dir; agy login writes to its default antigravity-cli dir.
+func (s *Supervisor) syncVoiceAuth() {
+	gemDir := filepath.Join(s.homeDir, ".gemini")
+	for _, name := range []string{"antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"} {
+		src := filepath.Join(gemDir, "antigravity-cli", name)
+		dst := filepath.Join(gemDir, "quickcode", name)
+		data, err := os.ReadFile(src)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		if existing, err := os.ReadFile(dst); err == nil && len(existing) == len(data) {
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err == nil {
+			_ = os.WriteFile(dst, data, 0o600)
+		}
 	}
 }
 
@@ -148,7 +182,7 @@ func (s *Supervisor) CheckAuth(ctx context.Context) (loggedIn bool, method strin
 	if bin := s.resolveAgy(); bin != "" {
 		cCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		cmd := exec.CommandContext(cCtx, bin, "login", "--status")
-		cmd.Env = agents.BuildRuntimeEnv(s.homeDir)
+		cmd.Env = s.hubEnv("quickcode")
 		out, err := cmd.Output()
 		cancel()
 		if err == nil {
@@ -179,7 +213,7 @@ func (s *Supervisor) StartLogin() (LoginSnapshot, error) {
 	s.CancelLogin()
 
 	cmd := exec.Command(bin, "login", "--no-browser")
-	cmd.Env = agents.BuildRuntimeEnv(s.homeDir)
+	cmd.Env = s.hubEnv("quickcode")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -238,6 +272,7 @@ func (s *Supervisor) StartLogin() (LoginSnapshot, error) {
 			}
 		} else {
 			ls.state = "succeeded"
+			s.syncVoiceAuth()
 			s.mu.Lock()
 			s.authStamp = time.Time{}
 			s.mu.Unlock()
@@ -367,6 +402,10 @@ func (s *Supervisor) Logout() {
 	for _, p := range s.tokenFiles() {
 		_ = os.Remove(p)
 	}
+	for _, name := range []string{"antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"} {
+		_ = os.Remove(filepath.Join(s.homeDir, ".gemini", "antigravity-cli", name))
+		_ = os.Remove(filepath.Join(s.homeDir, ".gemini", "quickcode", name))
+	}
 }
 
 // WriteMCPConfigs registers QuickCode's loopback Universal MCP server across CLI agents (agy + opencode).
@@ -464,19 +503,47 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		return errors.New("agy is not installed yet")
 	}
 	_ = s.WriteMCPConfigs()
+	s.syncVoiceAuth()
 
 	s.mu.Lock()
 	if s.cmd != nil && s.cmd.Process != nil {
+		s.probeHub()
+		ready := s.voiceOK
 		s.mu.Unlock()
-		return nil
+		if ready {
+			return nil
+		}
 	}
+	s.mu.Unlock()
+
+	// agy login persists OAuth under its default antigravity-cli app data dir;
+	// try the isolated QuickCode dir first (with mirrored token), then fall back
+	// to the default dir where agy registers the voice RAP routes.
+	for _, appData := range []string{"quickcode", "antigravity-cli"} {
+		ready, err := s.launchHub(ctx, bin, appData)
+		if err == nil && ready {
+			return nil
+		}
+		if err != nil {
+			s.mu.Lock()
+			s.lastErr = err.Error()
+			s.mu.Unlock()
+		}
+		s.Stop()
+	}
+	s.probeHub()
+	return nil
+}
+
+func (s *Supervisor) launchHub(ctx context.Context, bin, appData string) (bool, error) {
+	s.mu.Lock()
 	s.lastErr = ""
 	s.voiceOK = false
 	s.voiceMsg = "starting"
 	args := []string{
 		"--hub",
 		fmt.Sprintf("--hub-port=%d", s.hubPort),
-		"--app_data_dir=quickcode",
+		"--app_data_dir=" + appData,
 	}
 	if s.workspace != "" {
 		_ = os.MkdirAll(s.workspace, 0o755)
@@ -484,13 +551,13 @@ func (s *Supervisor) Start(ctx context.Context) error {
 	}
 	hCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(hCtx, bin, args...)
-	cmd.Env = agents.BuildRuntimeEnv(s.homeDir)
+	cmd.Env = s.hubEnv(appData)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
 		s.mu.Unlock()
-		return err
+		return false, err
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
@@ -498,7 +565,7 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		s.lastErr = err.Error()
 		s.voiceMsg = "error"
 		s.mu.Unlock()
-		return err
+		return false, err
 	}
 	s.cmd = cmd
 	s.cancel = cancel
@@ -527,12 +594,12 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		s.mu.Unlock()
 	}()
 
-	// Poll up to 8s for CSRF token + /voice/health readiness
-	deadline := time.Now().Add(8 * time.Second)
+	// Poll up to 6s per app-data dir for CSRF token + /voice/health readiness
+	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		default:
 		}
 		s.probeHub()
@@ -540,12 +607,15 @@ func (s *Supervisor) Start(ctx context.Context) error {
 		ready := s.csrfToken != "" && s.voiceOK
 		s.mu.Unlock()
 		if ready {
-			return nil
+			return true, nil
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
 	s.probeHub()
-	return nil
+	s.mu.Lock()
+	ready := s.csrfToken != "" && s.voiceOK
+	s.mu.Unlock()
+	return ready, nil
 }
 
 func (s *Supervisor) Stop() {

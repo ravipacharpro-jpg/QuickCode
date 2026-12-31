@@ -25,6 +25,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
     private var orbView: View? = null
     private var sheetView: View? = null
     private var statusLabel: TextView? = null
+    private var foregroundSuppressed = false
 
     @SuppressLint("ClickableViewAccessibility")
     fun showOrb() {
@@ -89,6 +90,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
 
         if (safeAdd(orb, params)) {
             orbView = orb
+            if (foregroundSuppressed) orb.visibility = View.INVISIBLE
         }
     }
 
@@ -208,8 +210,12 @@ internal class QuickCodeOverlayHost(private val context: Context) {
     }
 
     fun setForegroundSuppressed(suppressed: Boolean) {
+        if (foregroundSuppressed == suppressed) return
+        foregroundSuppressed = suppressed
         if (sheetView == null) {
-            orbView?.visibility = if (suppressed) View.GONE else View.VISIBLE
+            // INVISIBLE keeps the overlay surface attached; GONE caused repeated
+            // 121x121 RenderProxy destroy/create churn on every app event.
+            orbView?.visibility = if (suppressed) View.INVISIBLE else View.VISIBLE
         }
     }
 
@@ -227,6 +233,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         hideSheet()
         orbView?.let { safeRemove(it) }
         orbView = null
+        foregroundSuppressed = false
     }
 
     private fun safeAdd(view: View, params: WindowManager.LayoutParams): Boolean {
