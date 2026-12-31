@@ -75,10 +75,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AudioOutputRoute
@@ -116,8 +119,8 @@ internal fun HubScreen(
     val workedByTask = remember(state.workedCards) {
         state.workedCards.filter { !it.linkedTaskId.isNullOrBlank() }.associateBy { it.linkedTaskId!! }
     }
-    val unlinkedWorked = remember(state.workedCards) {
-        state.workedCards.filter { it.linkedTaskId.isNullOrBlank() }.take(3)
+            val unlinkedWorked = remember(state.workedCards) {
+        state.workedCards.filter { it.linkedTaskId.isNullOrBlank() }.take(2)
     }
 
     LaunchedEffect(state.chatMessages.size) {
@@ -780,10 +783,9 @@ private fun ChatBubbleItem(
 
                 if (message.text.isNotBlank()) {
                     SelectionContainer {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = QuickCodeColors.InkPrimary,
+                        FormattedChatText(
+                            raw = message.text,
+                            baseColor = QuickCodeColors.InkPrimary,
                         )
                     }
                 }
@@ -843,6 +845,76 @@ private fun ChatBubbleItem(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormattedChatText(raw: String, baseColor: Color) {
+    val segments = remember(raw) {
+        val out = mutableListOf<Pair<Boolean, String>>()
+        val parts = raw.split("```")
+        parts.forEachIndexed { idx, chunk ->
+            val clean = if (idx % 2 == 1) {
+                chunk.trimStart('\r', '\n').let { c ->
+                    val firstNl = c.indexOf('\n')
+                    if (firstNl in 1..18 && c.substring(0, firstNl).all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+                        c.substring(firstNl + 1)
+                    } else {
+                        c
+                    }
+                }.trimEnd()
+            } else {
+                chunk.trim()
+            }
+            if (clean.isNotEmpty()) out += (idx % 2 == 1) to clean
+        }
+        out
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        segments.forEach { (isCode, chunk) ->
+            if (isCode) {
+                Surface(
+                    color = QuickCodeColors.Obsidian,
+                    border = QuickCodeCardDefaults.Border,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = chunk,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = QuickCodeColors.Cyan,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            } else {
+                val annotated = remember(chunk) {
+                    buildAnnotatedString {
+                        val inlineParts = chunk.split("`")
+                        inlineParts.forEachIndexed { i, part ->
+                            if (i % 2 == 1 && i < inlineParts.lastIndex) {
+                                withStyle(
+                                    SpanStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        color = QuickCodeColors.Cyan,
+                                        background = QuickCodeColors.SurfaceElevated,
+                                    ),
+                                ) {
+                                    append(" $part ")
+                                }
+                            } else {
+                                append(part)
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = annotated,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = baseColor,
+                )
             }
         }
     }

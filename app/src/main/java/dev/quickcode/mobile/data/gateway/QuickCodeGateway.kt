@@ -428,8 +428,16 @@ internal class QuickCodeGateway(
 
     private fun refreshInternalTelemetry() {
         val t = internalPhone.telemetryJson()
+        val preferred = listOf("Settings", "Chrome", "Camera", "Files", "Clock", "Messages", "Gallery", "Phone")
         val apps = runCatching {
-            internalPhone.listLaunchableApps().map { it.label }.distinct().take(12)
+            internalPhone.listLaunchableApps()
+                .map { it.label }
+                .distinct()
+                .sortedWith(compareBy<String> { lbl ->
+                    val idx = preferred.indexOfFirst { lbl.equals(it, ignoreCase = true) || lbl.contains(it, ignoreCase = true) }
+                    if (idx >= 0) idx else 100
+                }.thenBy { it.lowercase() })
+                .take(12)
         }.getOrDefault(emptyList())
         _snapshot.update {
             it.copy(
