@@ -264,22 +264,6 @@ internal class QuickCodeGateway(
                 virtualScreen.captureSnapshotFile()
                 _snapshot.update { it.copy(vscreenSnapshotSeq = it.vscreenSnapshotSeq + 1L) }
             }
-            is QuickCodeIntent.BrowserNavigate -> browserEngine.navigate(intent.url)
-            is QuickCodeIntent.BrowserEvaluate -> scope.launch {
-                val t0 = System.currentTimeMillis()
-                val res = browserEngine.evaluate(intent.expression)
-                recordWorked("CDP Eval", "browser.eval", if (res.isSuccess) "Done" else "Error", System.currentTimeMillis() - t0, res.fold({ it }, { it.message.orEmpty() }))
-            }
-            is QuickCodeIntent.BrowserDomSnapshot -> scope.launch {
-                val t0 = System.currentTimeMillis()
-                val res = browserEngine.domSnapshot()
-                recordWorked("CDP DOM", "browser.dom", if (res.isSuccess) "Done" else "Error", System.currentTimeMillis() - t0, res.fold({ it }, { it.message.orEmpty() }))
-            }
-            is QuickCodeIntent.BrowserCdpScreenshot -> scope.launch {
-                val t0 = System.currentTimeMillis()
-                val res = browserEngine.captureScreenshotBase64()
-                recordWorked("CDP Screenshot", "browser.screenshot", if (res.isSuccess) "Done" else "Error", System.currentTimeMillis() - t0, res.fold({ "${it.length} b64 chars" }, { it.message.orEmpty() }))
-            }
 
             // Phase 3
             is QuickCodeIntent.StartPtySession -> scope.launch { ptyTerminal.ensureStarted() }

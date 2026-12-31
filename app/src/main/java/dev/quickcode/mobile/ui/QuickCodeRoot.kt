@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -46,7 +45,6 @@ import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.RuntimeStatusUi
 import dev.quickcode.mobile.domain.VoicePhase
 import dev.quickcode.mobile.ui.screens.AgentsScreen
-import dev.quickcode.mobile.ui.screens.BrowserScreen
 import dev.quickcode.mobile.ui.screens.HubScreen
 import dev.quickcode.mobile.ui.screens.PhoneScreen
 import dev.quickcode.mobile.ui.screens.StudioScreen
@@ -152,7 +150,6 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
                         val icon = when (tab) {
                             QuickCodeTab.VOICE -> Icons.Rounded.ChatBubbleOutline
                             QuickCodeTab.PHONE -> Icons.Rounded.Smartphone
-                            QuickCodeTab.BROWSER -> Icons.Rounded.Language
                             QuickCodeTab.STUDIO -> Icons.Rounded.FolderOpen
                             QuickCodeTab.AGENTS -> Icons.Rounded.AutoAwesome
                         }
@@ -193,7 +190,6 @@ internal fun QuickCodeRoot(gateway: QuickCodeGateway) {
             when (state.tab) {
                 QuickCodeTab.VOICE -> HubScreen(state = state, dispatch = gateway::dispatch)
                 QuickCodeTab.PHONE -> PhoneScreen(state = state, gateway = gateway, dispatch = gateway::dispatch)
-                QuickCodeTab.BROWSER -> BrowserScreen(state = state, gateway = gateway, dispatch = gateway::dispatch)
                 QuickCodeTab.STUDIO -> StudioScreen(state = state, dispatch = gateway::dispatch)
                 QuickCodeTab.AGENTS -> AgentsScreen(state = state, dispatch = gateway::dispatch)
             }

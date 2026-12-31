@@ -10,7 +10,6 @@ import dev.quickcode.mobile.data.studio.WorkspaceGitStatus
 enum class QuickCodeTab(val label: String) {
     VOICE("Chat"),
     PHONE("Phone"),
-    BROWSER("Browser"),
     STUDIO("Files"),
     AGENTS("Agents"),
 }
@@ -243,10 +242,6 @@ sealed interface QuickCodeIntent {
     data class ToggleVirtualScreen(val enabled: Boolean) : QuickCodeIntent
     data class NavigateVirtualScreen(val url: String) : QuickCodeIntent
     data object CaptureVirtualScreenSnapshot : QuickCodeIntent
-    data class BrowserNavigate(val url: String) : QuickCodeIntent
-    data class BrowserEvaluate(val expression: String) : QuickCodeIntent
-    data object BrowserDomSnapshot : QuickCodeIntent
-    data object BrowserCdpScreenshot : QuickCodeIntent
 
     // Phase 3 PTY, Files, Git, Channels
     data object StartPtySession : QuickCodeIntent

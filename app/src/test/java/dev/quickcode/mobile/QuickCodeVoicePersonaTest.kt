@@ -29,6 +29,11 @@ class QuickCodeVoicePersonaTest {
 
         assertTrue(instructions.contains("Android"))
         assertTrue(instructions.contains("QuickCode"))
+        assertTrue(instructions.contains("coding"))
+        assertTrue(instructions.contains("daily life"))
+        assertTrue(instructions.contains("automation"))
+        assertTrue(instructions.contains("Accessibility"))
+        assertTrue(instructions.contains("agent-driven CDP browser automation"))
         assertTrue(instructions.contains("Chrome (com.android.chrome)"))
         assertTrue(instructions.contains("CAN ("))
         assertTrue(instructions.contains("CANNOT ("))
@@ -51,6 +56,9 @@ class QuickCodeVoicePersonaTest {
 
         assertTrue(instructions.contains("Accessibility automation: disabled"))
         assertTrue(instructions.contains("QuickCode (dev.quickcode.mobile.debug)"))
+        assertTrue(instructions.contains("coding"))
+        assertTrue(instructions.contains("daily life"))
+        assertTrue(instructions.contains("automation"))
         assertFalse(instructions.contains("Docs", ignoreCase = true))
         assertFalse(instructions.contains("Sheets", ignoreCase = true))
         assertFalse(instructions.contains("workstation", ignoreCase = true))

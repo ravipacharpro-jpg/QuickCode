@@ -11,8 +11,8 @@ import org.junit.Test
 class QuickCodeModelsTest {
 
     @Test
-    fun phase3ExposesFiveTabsFourStudioSectionsAndFiveClis() {
-        assertEquals(5, QuickCodeTab.entries.size)
+    fun phase3ExposesFourTabsFourStudioSectionsAndFiveClis() {
+        assertEquals(4, QuickCodeTab.entries.size)
         assertEquals(4, StudioSection.entries.size)
         assertEquals(5, AgentKind.entries.size)
         val snapshot = QuickCodeSnapshot()

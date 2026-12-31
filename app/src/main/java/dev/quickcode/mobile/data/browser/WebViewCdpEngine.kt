@@ -8,6 +8,9 @@ import android.os.Looper
 import android.os.Process
 import android.util.Base64
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.BufferedInputStream
@@ -78,6 +81,24 @@ internal class WebViewCdpEngine {
                     loading = false,
                 )
             }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request == null || request.isForMainFrame) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        lastOutput = "Load error (${error?.errorCode ?: -1}): ${error?.description ?: "failed"}",
+                    )
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                if (request == null || request.isForMainFrame) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        lastOutput = "HTTP ${errorResponse?.statusCode ?: 0}: ${errorResponse?.reasonPhrase ?: "error"}",
+                    )
+                }
+            }
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -92,8 +113,17 @@ internal class WebViewCdpEngine {
 
     fun navigate(rawUrl: String) {
         val url = if (rawUrl.contains("://")) rawUrl.trim() else "https://${rawUrl.trim()}"
+        val wv = attachedWebView
+        if (wv == null) {
+            _state.value = _state.value.copy(
+                currentUrl = url,
+                loading = false,
+                lastOutput = "No attached WebView; use CDP or VirtualDisplay.",
+            )
+            return
+        }
         _state.value = _state.value.copy(currentUrl = url, loading = true)
-        mainHandler.post { attachedWebView?.loadUrl(url) }
+        mainHandler.post { wv.loadUrl(url) }
     }
 
     suspend fun listTargets(): JSONArray = withContext(Dispatchers.IO) {
