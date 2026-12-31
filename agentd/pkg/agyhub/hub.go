@@ -73,8 +73,11 @@ type Supervisor struct {
 	hubPort    int
 	client     *http.Client
 
-	startMu    sync.Mutex
-	mu         sync.Mutex
+	startMu            sync.Mutex
+	startAsyncMu       sync.Mutex
+	startAsyncInFlight bool
+	startHook          func(context.Context) error
+	mu                 sync.Mutex
 	cmd        *exec.Cmd
 	cancel     context.CancelFunc
 	csrfToken  string
@@ -537,36 +540,97 @@ func (s *Supervisor) WriteMCPConfigs() error {
 // for readiness so HTTP handlers (/api/agy/hub/start) return quickly (<5s) instead of
 // blocking past client read timeouts during PRoot cold-starts.
 func (s *Supervisor) StartAsync(ctx context.Context, maxWait time.Duration) error {
-	bin := s.resolveAgy()
-	if bin == "" {
+	if s.startHook == nil && s.resolveAgy() == "" {
 		return errors.New("agy is not installed yet")
 	}
-	// Fast-path: if hub is already up and healthy, avoid spawning or locking.
+	// Fast-path: probe live /voice/health with a bounded timeout instead of
+	// trusting a stale cached voiceOK flag.
 	s.mu.Lock()
 	running := s.cmd != nil && s.cmd.Process != nil
-	voiceOK := s.voiceOK
+	cachedVoiceOK := s.voiceOK
+	hubPort := s.hubPort
+	csrf := s.csrfToken
 	s.mu.Unlock()
-	if running && voiceOK {
-		return nil
+	if (running || cachedVoiceOK) && hubPort > 0 {
+		base := fmt.Sprintf("http://127.0.0.1:%d", hubPort)
+		if csrf == "" {
+			csrf = s.fetchCSRF(base)
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		ok, state := s.fetchVoiceHealthContext(probeCtx, base, csrf)
+		cancel()
+
+		s.mu.Lock()
+		if csrf != "" {
+			s.csrfToken = csrf
+		}
+		s.voiceOK = ok
+		s.voiceMsg = state
+		s.mu.Unlock()
+		if ok {
+			return nil
+		}
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		done <- s.Start(context.Background())
-	}()
+	s.startAsyncMu.Lock()
+	alreadyRunning := s.startAsyncInFlight
+	if !alreadyRunning {
+		s.startAsyncInFlight = true
+	}
+	s.startAsyncMu.Unlock()
+
+	var done chan error
+	if !alreadyRunning {
+		done = make(chan error, 1)
+		startFn := s.startHook
+		if startFn == nil {
+			startFn = s.Start
+		}
+		go func() {
+			defer func() {
+				s.startAsyncMu.Lock()
+				s.startAsyncInFlight = false
+				s.startAsyncMu.Unlock()
+			}()
+			done <- startFn(context.Background())
+		}()
+	}
 
 	if maxWait <= 0 {
 		return nil
 	}
+	return s.waitForVoiceReady(ctx, maxWait, done)
+}
+
+func (s *Supervisor) waitForVoiceReady(ctx context.Context, maxWait time.Duration, done <-chan error) error {
+	s.mu.Lock()
+	ready := s.voiceOK
+	s.mu.Unlock()
+	if ready {
+		return nil
+	}
+
 	timer := time.NewTimer(maxWait)
 	defer timer.Stop()
-	select {
-	case err := <-done:
-		return err
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return nil
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ticker.C:
+			s.mu.Lock()
+			ready = s.voiceOK
+			s.mu.Unlock()
+			if ready {
+				return nil
+			}
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return nil
+		}
 	}
 }
 
@@ -842,7 +906,11 @@ func (s *Supervisor) fetchCSRF(base string) string {
 }
 
 func (s *Supervisor) fetchVoiceHealth(base, csrf string) (bool, string) {
-	req, err := http.NewRequest(http.MethodGet, base+"/voice/health", nil)
+	return s.fetchVoiceHealthContext(context.Background(), base, csrf)
+}
+
+func (s *Supervisor) fetchVoiceHealthContext(ctx context.Context, base, csrf string) (bool, string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/voice/health", nil)
 	if err != nil {
 		return false, "error"
 	}

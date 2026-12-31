@@ -23,6 +23,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
     private val windowManager = context.getSystemService(WindowManager::class.java)
     private var usable = true
     private var orbView: View? = null
+    private var orbParams: WindowManager.LayoutParams? = null
     private var sheetView: View? = null
     private var statusLabel: TextView? = null
     private var foregroundSuppressed = false
@@ -88,9 +89,13 @@ internal class QuickCodeOverlayHost(private val context: Context) {
             }
         }
 
+        if (foregroundSuppressed) {
+            orb.alpha = 0f
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
         if (safeAdd(orb, params)) {
             orbView = orb
-            if (foregroundSuppressed) orb.visibility = View.INVISIBLE
+            orbParams = params
         }
     }
 
@@ -212,10 +217,18 @@ internal class QuickCodeOverlayHost(private val context: Context) {
     fun setForegroundSuppressed(suppressed: Boolean) {
         if (foregroundSuppressed == suppressed) return
         foregroundSuppressed = suppressed
+        val orb = orbView ?: return
+        val params = orbParams ?: return
         if (sheetView == null) {
-            // INVISIBLE keeps the overlay surface attached; GONE caused repeated
-            // 121x121 RenderProxy destroy/create churn on every app event.
-            orbView?.visibility = if (suppressed) View.INVISIBLE else View.VISIBLE
+            // Keep View.VISIBLE at all times and toggle alpha + FLAG_NOT_TOUCHABLE instead
+            // of View.INVISIBLE/GONE, which triggered 121x121 BLASTBufferQueue / RenderProxy churn.
+            orb.alpha = if (suppressed) 0f else 1f
+            params.flags = if (suppressed) {
+                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            }
+            safeUpdate(orb, params)
         }
     }
 
@@ -233,6 +246,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         hideSheet()
         orbView?.let { safeRemove(it) }
         orbView = null
+        orbParams = null
         foregroundSuppressed = false
     }
 
