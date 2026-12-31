@@ -1,7 +1,10 @@
 package dev.quickcode.mobile.data.voice
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -111,6 +114,11 @@ internal class QuickCodeVoiceEngine(context: Context) {
         conversationId: String = UUID.randomUUID().toString(),
         callbacks: VoiceCallCallbacks,
     ) {
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            callbacks.onError("Microphone permission required — allow Audio in Android Settings")
+            callbacks.onPhase(VoicePhase.IDLE, "Mic permission required")
+            return
+        }
         stopCall()
         running.set(true)
         callbacks.onPhase(VoicePhase.CONNECTING, "Probing agy --hub /voice/health…")

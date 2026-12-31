@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -105,15 +104,26 @@ internal fun HubScreen(
 
     val hub = state.agyHub
     val agyCat = state.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }
+    val openCodeInstalled = state.catalog.firstOrNull { it.kind == AgentKind.OPENCODE }?.installed == true
     val selectedCat = state.catalog.firstOrNull { it.kind == state.selectedAgent }
     val agyInstalled = hub.installed || agyCat?.installed == true
     val runtimeReady = state.runtime.phase == BootstrapPhase.READY
     val inCall = state.voicePhase != VoicePhase.IDLE
+    val hasPendingAuth = runtimeReady && agyInstalled && !hub.loggedIn &&
+        (hub.loginState == "pending" || hub.loginUrl.isNotBlank() || hub.clipboardRedirectHint.isNotBlank() || hub.loginBusy || hub.loginError.isNotBlank())
+
+    val workedByTask = remember(state.workedCards) {
+        state.workedCards.filter { !it.linkedTaskId.isNullOrBlank() }.associateBy { it.linkedTaskId!! }
+    }
+    val unlinkedWorked = remember(state.workedCards) {
+        state.workedCards.filter { it.linkedTaskId.isNullOrBlank() }.take(3)
+    }
 
     LaunchedEffect(state.chatMessages.size) {
         if (state.chatMessages.isNotEmpty()) {
-            val targetIdx = (1 + state.workedCards.size + state.chatMessages.size - 1).coerceAtLeast(0)
-            runCatching { listState.animateScrollToItem(targetIdx) }
+            runCatching {
+                listState.animateScrollToItem((state.chatMessages.size + unlinkedWorked.size).coerceAtLeast(0))
+            }
         }
     }
 
@@ -131,7 +141,7 @@ internal fun HubScreen(
             contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = QuickCodeSpace.ScreenV),
             verticalArrangement = Arrangement.spacedBy(QuickCodeSpace.SectionGap),
         ) {
-            // 1. Voice & OAuth Control Header Card (Collapsible for unobstructed chat)
+            // 1. Sleek Top Voice & Google OAuth Status Bar (compact by default so chat breathes)
             item(key = "voice_console") {
                 Surface(
                     color = QuickCodeColors.SurfaceCard,
@@ -160,10 +170,10 @@ internal fun HubScreen(
                                         !runtimeReady -> state.runtime.message
                                         !agyInstalled && agyCat?.installing == true -> "Provisioning agy CLI (${agyCat.installStage})…"
                                         !agyInstalled -> "Syncing agy CLI status…"
-                                        !hub.loggedIn -> "● agy CLI ready • Sign in with Google for Voice"
+                                        !hub.loggedIn -> "● agy CLI ready • Hand-over Google Sign-In for Voice"
                                         inCall -> state.voiceStatusText
                                         hub.voiceReady -> "Voice.proto ready • 600ms pre-roll + AEC"
-                                        else -> "OAuth active • Tap Call to start /voice/ws"
+                                        else -> "OAuth active • Tap Call for /voice/ws"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = if (inCall || hub.voiceReady) QuickCodeColors.Accent else QuickCodeColors.Cyan,
@@ -173,13 +183,37 @@ internal fun HubScreen(
 
                             if (state.chatMessages.isNotEmpty() || state.workedCards.isNotEmpty()) {
                                 IconButton(
-                                    modifier = Modifier.size(36.dp),
+                                    modifier = Modifier.size(34.dp),
                                     onClick = { dispatch(QuickCodeIntent.ClearChat) },
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.DeleteSweep,
                                         contentDescription = "Clear Chat",
                                         tint = QuickCodeColors.InkMuted,
+                                    )
+                                }
+                            }
+
+                            if (runtimeReady && agyInstalled) {
+                                Surface(
+                                    color = if (hub.loggedIn) QuickCodeColors.Accent else QuickCodeColors.AccentDim,
+                                    border = BorderStroke(1.dp, QuickCodeColors.Accent.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.clickable {
+                                        if (hub.loggedIn) dispatch(QuickCodeIntent.ToggleVoiceCall)
+                                        else dispatch(QuickCodeIntent.StartGoogleLogin)
+                                    },
+                                ) {
+                                    Text(
+                                        text = when {
+                                            inCall -> "End"
+                                            hub.loggedIn -> "Call"
+                                            else -> "Sign In"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (hub.loggedIn) QuickCodeColors.Void else QuickCodeColors.Accent,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     )
                                 }
                             }
@@ -193,12 +227,12 @@ internal fun HubScreen(
                                 },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = if (state.voiceConsoleExpanded) "Compact" else "Expand",
+                                        text = if (state.voiceConsoleExpanded) "Hide" else "Orb",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = QuickCodeColors.InkPrimary,
                                     )
@@ -212,48 +246,47 @@ internal fun HubScreen(
                             }
                         }
 
-                        AnimatedVisibility(visible = state.voiceConsoleExpanded || inCall) {
+                        // Compact 2x2 readiness grid always neatly visible at top
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ReadinessChip("agy CLI", agyInstalled, Modifier.weight(1f))
+                                ReadinessChip("Google Auth", hub.loggedIn, Modifier.weight(1f))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ReadinessChip("Hub :${hub.hubPort}", hub.running, Modifier.weight(1f))
+                                ReadinessChip("/voice/ws", hub.voiceReady, Modifier.weight(1f))
+                            }
+                        }
+
+                        // Expandable Full VoiceOrb + Audio Controls OR Pending Google Sign-In Hand-Over
+                        AnimatedVisibility(visible = state.voiceConsoleExpanded || inCall || hasPendingAuth) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                // Balanced 2x2 Readiness Grid
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        ReadinessChip("agy CLI", agyInstalled, Modifier.weight(1f))
-                                        ReadinessChip("Google Auth", hub.loggedIn, Modifier.weight(1f))
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        ReadinessChip("Hub :${hub.hubPort}", hub.running, Modifier.weight(1f))
-                                        ReadinessChip("/voice/ws", hub.voiceReady, Modifier.weight(1f))
-                                    }
+                                if (state.voiceConsoleExpanded || inCall) {
+                                    VoiceOrb(
+                                        phase = state.voicePhase,
+                                        enabled = runtimeReady && agyInstalled,
+                                        onClick = {
+                                            if (hub.loggedIn) dispatch(QuickCodeIntent.ToggleVoiceCall)
+                                            else dispatch(QuickCodeIntent.StartGoogleLogin)
+                                        },
+                                    )
                                 }
-
-                                VoiceOrb(
-                                    phase = state.voicePhase,
-                                    enabled = runtimeReady && agyInstalled,
-                                    onClick = {
-                                        if (hub.loggedIn) {
-                                            dispatch(QuickCodeIntent.ToggleVoiceCall)
-                                        } else {
-                                            dispatch(QuickCodeIntent.StartGoogleLogin)
-                                        }
-                                    },
-                                )
 
                                 if (runtimeReady && agyInstalled) {
                                     if (!hub.loggedIn) {
-                                        // Integrated Google Sign-In Hand-Over Panel
                                         Surface(
                                             color = QuickCodeColors.SurfaceElevated,
                                             border = BorderStroke(1.dp, QuickCodeColors.Amber.copy(alpha = 0.45f)),
@@ -277,7 +310,7 @@ internal fun HubScreen(
                                                 }
                                                 Text(
                                                     text = "1) Chrome me Google account + screen-lock verify karein.\n" +
-                                                        "2) Redirect URL (http://127.0.0.1...) copy karke yahan Complete karein.",
+                                                        "2) Redirect URL (http://127.0.0.1...) copy karke Complete karein.",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = QuickCodeColors.InkMuted,
                                                 )
@@ -425,7 +458,7 @@ internal fun HubScreen(
                 }
             }
 
-            // 2. Empty Welcome State + Starter Prompts (no awkward black void)
+            // 2. Empty Welcome State + Starter Prompts (prominent & uncluttered!)
             if (state.chatMessages.isEmpty() && state.workedCards.isEmpty()) {
                 item(key = "chat_empty") {
                     Surface(
@@ -438,12 +471,12 @@ internal fun HubScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                text = "QuickCode Universal Chat",
+                                text = "QuickCode Assistant",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = QuickCodeColors.InkPrimary,
                             )
                             Text(
-                                text = "Ask ${state.selectedAgent.title} via /mcp, control your phone & CDP browser, or switch agents from the composer bar below.",
+                                text = "Delegate tasks via /mcp to ${state.selectedAgent.title}, run live Voice.proto calls, or automate Phone & Browser tools.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = QuickCodeColors.InkMuted,
                             )
@@ -455,7 +488,7 @@ internal fun HubScreen(
                             ) {
                                 listOf(
                                     "Check CLI tools in /root/.local/bin",
-                                    "List files in workspace",
+                                    "List files in /root/workspace",
                                     "Summarize git status",
                                     "Reply with OK if ready",
                                 ).forEach { sample ->
@@ -471,9 +504,32 @@ internal fun HubScreen(
                 }
             }
 
-            // 3. Inline Collapsible "Worked" Tool Cards (AntiGem-style sleek trace strip)
-            if (state.workedCards.isNotEmpty()) {
-                items(state.workedCards.take(4), key = { it.id }) { card ->
+            // 3. Chronological Conversation Turns + Inline Worked Tool Trace before each reply
+            items(state.chatMessages, key = { it.id }) { msg ->
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val linkedWorked = if (msg.role == ChatRole.ASSISTANT) msg.linkedTaskId?.let { workedByTask[it] } else null
+                    if (linkedWorked != null) {
+                        WorkedCardRow(
+                            card = linkedWorked,
+                            onToggle = { dispatch(QuickCodeIntent.ToggleWorkedCard(linkedWorked.id)) },
+                            onCopy = { copyToClipboard(linkedWorked.toolName, linkedWorked.detail) },
+                        )
+                    }
+                    ChatBubbleItem(
+                        message = msg,
+                        showOpenCodeRecovery = openCodeInstalled && msg.error.contains("authentication", ignoreCase = true),
+                        showGoogleLoginRecovery = msg.error.contains("authentication", ignoreCase = true) || msg.error.contains("agy login", ignoreCase = true),
+                        onGoogleLogin = { dispatch(QuickCodeIntent.StartGoogleLogin) },
+                        onSwitchOpenCode = { dispatch(QuickCodeIntent.SelectAgent(AgentKind.OPENCODE)) },
+                        onCopy = { copyToClipboard("QuickCode Message", listOf(msg.text, msg.error).filter { it.isNotBlank() }.joinToString("\n")) },
+                        onStop = { msg.linkedTaskId?.let { dispatch(QuickCodeIntent.StopTask(it)) } },
+                    )
+                }
+            }
+
+            // 4. Unlinked Phone/Browser/Studio/Installer Worked Tool Cards
+            if (unlinkedWorked.isNotEmpty()) {
+                items(unlinkedWorked, key = { "u_${it.id}" }) { card ->
                     WorkedCardRow(
                         card = card,
                         onToggle = { dispatch(QuickCodeIntent.ToggleWorkedCard(card.id)) },
@@ -481,20 +537,9 @@ internal fun HubScreen(
                     )
                 }
             }
-
-            // 4. Real Conversation Chat Bubbles Timeline
-            items(state.chatMessages, key = { it.id }) { msg ->
-                ChatBubbleItem(
-                    message = msg,
-                    onCopy = { copyToClipboard("QuickCode Message", listOf(msg.text, msg.error).filter { it.isNotBlank() }.joinToString("\n")) },
-                    onStop = {
-                        msg.linkedTaskId?.let { dispatch(QuickCodeIntent.StopTask(it)) }
-                    },
-                )
-            }
         }
 
-        // 5. Persistent Docked Bottom Chat Composer Bar (always reachable)
+        // 5. Persistent Docked Bottom Chat Composer Bar
         Surface(
             color = QuickCodeColors.Obsidian,
             modifier = Modifier.fillMaxWidth(),
@@ -577,7 +622,7 @@ internal fun HubScreen(
                             enabled = runtimeReady && agyInstalled,
                             onClick = {
                                 if (hub.loggedIn) dispatch(QuickCodeIntent.ToggleVoiceCall)
-                                else dispatch(QuickCodeIntent.SetVoiceConsoleExpanded(true))
+                                else dispatch(QuickCodeIntent.SetVoiceConsoleExpanded(!state.voiceConsoleExpanded))
                             },
                         ) {
                             Icon(
@@ -618,6 +663,10 @@ internal fun HubScreen(
 @Composable
 private fun ChatBubbleItem(
     message: ChatMessageUi,
+    showOpenCodeRecovery: Boolean,
+    showGoogleLoginRecovery: Boolean,
+    onGoogleLogin: () -> Unit,
+    onSwitchOpenCode: () -> Unit,
     onCopy: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -716,12 +765,41 @@ private fun ChatBubbleItem(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = message.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = QuickCodeColors.Coral,
+                        Column(
                             modifier = Modifier.padding(10.dp),
-                        )
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = message.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = QuickCodeColors.Coral,
+                            )
+                            if (showGoogleLoginRecovery || showOpenCodeRecovery) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (showGoogleLoginRecovery) {
+                                        Button(
+                                            modifier = Modifier.weight(1f).height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            onClick = onGoogleLogin,
+                                        ) {
+                                            Text("Sign in Google", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        }
+                                    }
+                                    if (showOpenCodeRecovery) {
+                                        OutlinedButton(
+                                            modifier = Modifier.weight(1f).height(36.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp),
+                                            onClick = onSwitchOpenCode,
+                                        ) {
+                                            Text("Use OpenCode", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -753,7 +831,7 @@ private fun ReadinessChip(label: String, ok: Boolean, modifier: Modifier = Modif
             style = MaterialTheme.typography.labelSmall,
             color = if (ok) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             maxLines = 1,
         )
     }

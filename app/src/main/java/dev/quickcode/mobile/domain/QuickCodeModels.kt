@@ -120,6 +120,7 @@ data class WorkedToolCard(
     val elapsedMs: Long,
     val detail: String,
     val timestamp: String = "",
+    val linkedTaskId: String? = null,
     val expanded: Boolean = false,
 )
 
@@ -165,7 +166,7 @@ internal data class QuickCodeSnapshot(
     val mcpTools: List<McpToolUi> = emptyList(),
     val workedCards: List<WorkedToolCard> = emptyList(),
     val chatMessages: List<ChatMessageUi> = emptyList(),
-    val voiceConsoleExpanded: Boolean = true,
+    val voiceConsoleExpanded: Boolean = false,
     val internalPhone: InternalPhoneUiState = InternalPhoneUiState(),
     val accessibility: AccessibilityRuntimeState = AccessibilityRuntimeState(),
     val virtualScreen: VirtualScreenState = VirtualScreenState(),

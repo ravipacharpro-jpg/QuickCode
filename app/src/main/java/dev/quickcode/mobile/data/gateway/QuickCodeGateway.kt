@@ -14,6 +14,7 @@ import dev.quickcode.mobile.data.phone.VirtualScreenManager
 import dev.quickcode.mobile.data.runtime.AgentdEndpoint
 import dev.quickcode.mobile.data.runtime.AgentdSupervisor
 import dev.quickcode.mobile.data.runtime.BootstrapState
+import dev.quickcode.mobile.data.runtime.QuickCodeSessionService
 import dev.quickcode.mobile.data.runtime.RuntimeBootstrapInstaller
 import dev.quickcode.mobile.data.studio.ProotPtyTerminal
 import dev.quickcode.mobile.data.studio.WorkspaceStudioEngine
@@ -430,7 +431,14 @@ internal class QuickCodeGateway(
         _snapshot.update { it.copy(currentDir = relDir, files = entries) }
     }
 
-    private fun recordWorked(title: String, toolName: String, status: String, elapsedMs: Long, detail: String) {
+    private fun recordWorked(
+        title: String,
+        toolName: String,
+        status: String,
+        elapsedMs: Long,
+        detail: String,
+        linkedTaskId: String? = null,
+    ) {
         val card = WorkedToolCard(
             id = "w-${cardSeq.incrementAndGet()}",
             title = title,
@@ -439,6 +447,7 @@ internal class QuickCodeGateway(
             elapsedMs = elapsedMs,
             detail = detail,
             timestamp = nowHhMm(),
+            linkedTaskId = linkedTaskId,
         )
         _snapshot.update { it.copy(workedCards = (listOf(card) + it.workedCards).take(25)) }
     }
@@ -607,10 +616,12 @@ internal class QuickCodeGateway(
                 _snapshot.update { cur ->
                     val agyInstalled = catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
                     val mergedChat = syncTasksIntoChat(cur.chatMessages, tasks)
+                    val mergedWorked = syncTasksIntoWorked(cur.workedCards, tasks)
                     cur.copy(
                         catalog = catalog.ifEmpty { cur.catalog },
                         tasks = tasks,
                         chatMessages = mergedChat,
+                        workedCards = mergedWorked,
                         agyHub = cur.agyHub.copy(installed = cur.agyHub.installed || agyInstalled),
                     )
                 }
@@ -676,6 +687,45 @@ internal class QuickCodeGateway(
                     )
                 }
             }
+        }
+        syncKeepAliveService()
+    }
+
+    private fun syncKeepAliveService() {
+        val s = _snapshot.value
+        val activeCall = s.voicePhase != VoicePhase.IDLE
+        val activeInstall = s.catalog.any { it.installing }
+        val activeLogin = s.agyHub.loginBusy || (s.agyHub.loginState == "pending" && !s.agyHub.loggedIn)
+        val activeTask = s.tasks.any { it.status == "running" }
+        val needAlive = activeCall || activeInstall || activeLogin || activeTask
+        val label = when {
+            activeCall -> "Gemini Live Voice call active"
+            activeLogin -> "Waiting for Google Sign-In hand-over"
+            activeInstall -> "Installing agent CLI in PRoot"
+            activeTask -> "Running delegated MCP agent task"
+            else -> ""
+        }
+        QuickCodeSessionService.sync(appContext, active = needAlive, wantsMic = activeCall, status = label)
+    }
+
+    private fun syncTasksIntoWorked(existing: List<WorkedToolCard>, tasks: List<DelegatedTaskUi>): List<WorkedToolCard> {
+        if (tasks.isEmpty()) return existing
+        val taskById = tasks.associateBy { it.id }
+        return existing.map { w ->
+            val task = w.linkedTaskId?.let { taskById[it] } ?: return@map w
+            val nextStatus = when (task.status) {
+                "completed" -> "Done"
+                "failed" -> "Failed"
+                "stopped" -> "Stopped"
+                "running" -> "Running"
+                else -> w.status
+            }
+            val extra = listOfNotNull(
+                w.detail.takeIf { it.isNotBlank() },
+                task.output.takeIf { it.isNotBlank() }?.let { "Output:\n${it.take(800)}" },
+                task.error.takeIf { it.isNotBlank() }?.let { "Error:\n${it.take(800)}" },
+            ).distinct().joinToString("\n\n")
+            w.copy(status = nextStatus, detail = if (task.status == "running") w.detail else extra)
         }
     }
 
@@ -1025,7 +1075,14 @@ internal class QuickCodeGateway(
                     },
                 )
             }
-            recordWorked("Delegate -> ${target.id}", "agent_delegate", "Queued", System.currentTimeMillis() - t0, raw)
+            recordWorked(
+                title = "Delegate -> ${target.id}",
+                toolName = "agent_delegate",
+                status = if (parsedTaskId.isNotBlank()) "Running" else "Queued",
+                elapsedMs = System.currentTimeMillis() - t0,
+                detail = raw,
+                linkedTaskId = parsedTaskId.ifBlank { null },
+            )
             refreshDaemonState(probeVersions = false)
         }.onFailure { err ->
             val errMsg = err.message ?: "MCP delegation failed"
