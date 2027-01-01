@@ -116,8 +116,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         }
 
         if (foregroundSuppressed) {
-            orb.alpha = 0f
-            params.alpha = 0f
+            orb.visibility = View.INVISIBLE
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
         if (safeAdd(orb, params)) {
@@ -530,6 +529,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
         val params = orbParams ?: return
         // Keep View.VISIBLE at all times and toggle alpha + FLAG_NOT_TOUCHABLE instead
         // of View.INVISIBLE/GONE, which triggered 121x121 BLASTBufferQueue / RenderProxy churn.
+        orb.visibility = if (suppressed) View.INVISIBLE else View.VISIBLE
         orb.alpha = if (suppressed) 0f else 1f
         params.alpha = if (suppressed) 0f else 1f
         params.flags = if (suppressed) {
