@@ -117,6 +117,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
 
         if (foregroundSuppressed) {
             orb.alpha = 0f
+            params.alpha = 0f
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
         if (safeAdd(orb, params)) {
@@ -520,19 +521,23 @@ internal class QuickCodeOverlayHost(private val context: Context) {
     }
 
     fun setForegroundSuppressed(suppressed: Boolean) {
-        if (foregroundSuppressed == suppressed) return
+        if (foregroundSuppressed == suppressed && sheetView == null) return
         foregroundSuppressed = suppressed
+        if (suppressed && sheetView != null) {
+            hideSheet()
+        }
         val orb = orbView ?: return
         val params = orbParams ?: return
-        if (sheetView == null) {
-            orb.alpha = if (suppressed) 0f else 1f
-            params.flags = if (suppressed) {
-                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            } else {
-                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            }
-            safeUpdate(orb, params)
+        // Keep View.VISIBLE at all times and toggle alpha + FLAG_NOT_TOUCHABLE instead
+        // of View.INVISIBLE/GONE, which triggered 121x121 BLASTBufferQueue / RenderProxy churn.
+        orb.alpha = if (suppressed) 0f else 1f
+        params.alpha = if (suppressed) 0f else 1f
+        params.flags = if (suppressed) {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
+        safeUpdate(orb, params)
     }
 
     fun toggleSheet() {
