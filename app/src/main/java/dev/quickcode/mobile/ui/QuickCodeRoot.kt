@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,6 +43,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,6 +64,7 @@ import kotlinx.coroutines.launch
 import dev.quickcode.mobile.data.gateway.QuickCodeGateway
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.ChatTextSize
+import dev.quickcode.mobile.domain.PendingApprovalUi
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.RuntimeStatusUi
@@ -349,6 +352,27 @@ internal fun QuickCodeRoot(
                             )
                         }
                     }
+                    state.pendingApprovals.firstOrNull()?.let { approval ->
+                        Box(modifier = Modifier.padding(start = QuickCodeSpace.ScreenH, end = QuickCodeSpace.ScreenH, bottom = 10.dp)) {
+                            ApprovalBanner(
+                                approval = approval,
+                                onRespond = { allow, scope ->
+                                    gateway.dispatch(
+                                        QuickCodeIntent.RespondAgyApproval(
+                                            cascadeId = approval.cascadeId,
+                                            trajectoryId = approval.trajectoryId,
+                                            stepIndex = approval.stepIndex,
+                                            kind = approval.kind,
+                                            allow = allow,
+                                            scope = scope,
+                                            suggestedKey = approval.suggestedKey,
+                                            label = approval.title,
+                                        ),
+                                    )
+                                },
+                            )
+                        }
+                    }
                     HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.45f), thickness = 0.5.dp)
                 }
             },
@@ -416,6 +440,66 @@ private fun BootstrapBanner(runtime: RuntimeStatusUi, onRetry: () -> Unit) {
                     color = QuickCodeColors.Accent,
                     trackColor = QuickCodeColors.SurfaceElevated,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApprovalBanner(
+    approval: PendingApprovalUi,
+    onRespond: (allow: Boolean, scope: String) -> Unit,
+) {
+    Surface(
+        color = QuickCodeColors.SurfaceCard,
+        border = BorderStroke(1.dp, QuickCodeColors.Amber.copy(alpha = 0.7f)),
+        shape = QuickCodeCardDefaults.CompactShape,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Permission: ${approval.title}",
+                style = MaterialTheme.typography.titleSmall,
+                color = QuickCodeColors.Amber,
+            )
+            Text(
+                text = approval.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = QuickCodeColors.InkPrimary,
+            )
+            if (approval.detail.isNotBlank()) {
+                Text(
+                    text = approval.detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = QuickCodeColors.Cyan,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    onClick = { onRespond(false, "once") },
+                ) { Text("Deny", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.Coral) }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f).height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    onClick = { onRespond(true, "once") },
+                ) { Text("Allow Once", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                Button(
+                    modifier = Modifier.weight(1f).height(34.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = QuickCodeColors.Accent),
+                    onClick = { onRespond(true, "always") },
+                ) { Text("Always Allow", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
             }
         }
     }

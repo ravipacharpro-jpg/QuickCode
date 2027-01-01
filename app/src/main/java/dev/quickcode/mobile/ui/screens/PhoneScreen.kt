@@ -52,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import dev.quickcode.mobile.domain.AgentKind
+import dev.quickcode.mobile.domain.AutoFillProfileUi
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
@@ -422,6 +423,107 @@ internal fun PhoneScreen(
                                 }
                             }
                             if (idx < state.routines.lastIndex) Hairline()
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Cursor Auto-Fill Profile & Saved Always-Allow Permissions
+        item {
+            var afName by remember(state.autoFillProfile.fullName) { mutableStateOf(state.autoFillProfile.fullName) }
+            var afEmail by remember(state.autoFillProfile.email) { mutableStateOf(state.autoFillProfile.email) }
+            var afPhone by remember(state.autoFillProfile.phone) { mutableStateOf(state.autoFillProfile.phone) }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "AUTO-FILL FORM PROFILE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = QuickCodeColors.InkMuted,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                Surface(
+                    color = QuickCodeColors.SurfaceCard,
+                    shape = QuickCodeCardDefaults.Shape,
+                    border = QuickCodeCardDefaults.Border,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(QuickCodeSpace.CardPad),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Used by Cursor Auto-Fill in the floating bubble or voice.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = QuickCodeColors.InkMuted,
+                        )
+                        OutlinedTextField(
+                            value = afName,
+                            onValueChange = { afName = it },
+                            label = { Text("Full Name") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = afEmail,
+                            onValueChange = { afEmail = it },
+                            label = { Text("Email") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = afPhone,
+                            onValueChange = { afPhone = it },
+                            label = { Text("Phone") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        Button(
+                            modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.CompactControlH),
+                            onClick = {
+                                dispatch(
+                                    QuickCodeIntent.SaveAutoFillProfile(
+                                        state.autoFillProfile.copy(fullName = afName, email = afEmail, phone = afPhone),
+                                    ),
+                                )
+                            },
+                        ) { Text("Save Auto-Fill Profile", maxLines = 1) }
+                    }
+                }
+            }
+        }
+
+        if (state.alwaysAllowRules.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "ALWAYS-ALLOW PERMISSIONS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = QuickCodeColors.InkMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    Surface(
+                        color = QuickCodeColors.SurfaceCard,
+                        shape = QuickCodeCardDefaults.Shape,
+                        border = QuickCodeCardDefaults.Border,
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            state.alwaysAllowRules.forEachIndexed { idx, rule ->
+                                if (idx > 0) Hairline()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = QuickCodeSpace.CardPad, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(rule.label.ifBlank { rule.key }, style = MaterialTheme.typography.titleSmall, color = QuickCodeColors.InkPrimary)
+                                        Text(rule.key, style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted)
+                                    }
+                                    IconButton(onClick = { dispatch(QuickCodeIntent.RemoveAlwaysAllowRule(rule.key)) }) {
+                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Revoke", tint = QuickCodeColors.Coral)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

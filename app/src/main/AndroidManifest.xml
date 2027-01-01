@@ -70,5 +70,9 @@
             android:name=".data.runtime.QuickCodeSessionService"
             android:exported="false"
             android:foregroundServiceType="dataSync|microphone" />
+
+        <receiver
+            android:name=".data.phone.QuickCodeApprovalReceiver"
+            android:exported="false" />
     </application>
 </manifest>

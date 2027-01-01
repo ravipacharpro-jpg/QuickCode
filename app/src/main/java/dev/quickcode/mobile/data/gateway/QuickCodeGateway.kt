@@ -9,7 +9,12 @@ import dev.quickcode.mobile.data.browser.WebViewCdpEngine
 import dev.quickcode.mobile.data.phone.HostMcpBridgeServer
 import dev.quickcode.mobile.data.phone.InternalPhoneEngine
 import dev.quickcode.mobile.data.phone.QuickCodeAccessibilityService
+import dev.quickcode.mobile.data.phone.QuickCodeApprovalNotifier
 import dev.quickcode.mobile.data.phone.VirtualScreenManager
+import dev.quickcode.mobile.domain.AgyAccountUi
+import dev.quickcode.mobile.domain.AlwaysAllowRuleUi
+import dev.quickcode.mobile.domain.AutoFillProfileUi
+import dev.quickcode.mobile.domain.PendingApprovalUi
 import dev.quickcode.mobile.data.runtime.AgentdEndpoint
 import dev.quickcode.mobile.data.runtime.AgentdSupervisor
 import dev.quickcode.mobile.data.runtime.BootstrapState
@@ -83,6 +88,7 @@ internal class QuickCodeGateway(
     private val studioEngine = WorkspaceStudioEngine(appContext, installer)
     private val pty = ProotPtyTerminal(installer, scope)
     private val voiceActionRouter = VoiceActionRouter()
+    private val approvalNotifier = QuickCodeApprovalNotifier(appContext)
     private val hostBridge = HostMcpBridgeServer(internalPhone, virtualScreen, browserEngine)
     private val bridgePort = hostBridge.ensureStarted()
     private val supervisor = AgentdSupervisor(
@@ -164,14 +170,129 @@ internal class QuickCodeGateway(
                 activeThreadId = saved.activeThreadId.ifBlank { initialThreads.first().id },
                 chatMessages = saved.chatMessages,
                 routines = saved.routines,
+                autoFillProfile = saved.autoFillProfile,
             )
         }
+        QuickCodeAccessibilityService.syncOverlayChat(
+            saved.chatMessages.map { it.text to (it.role == ChatRole.USER) },
+        )
     }
 
     private fun deriveThreadTitle(messages: List<ChatMessageUi>): String =
         messages.firstOrNull { it.role == ChatRole.USER && it.text.isNotBlank() }
             ?.text?.lineSequence()?.firstOrNull()?.trim()?.take(38)
             ?.ifBlank { "New Chat" } ?: "New Chat"
+
+    private fun parseAccountsArray(arr: JSONArray?): List<AgyAccountUi> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val em = o.optString("email", "").trim()
+                if (em.isNotEmpty()) {
+                    add(AgyAccountUi(email = em, addedAt = o.optString("added_at", ""), active = o.optBoolean("active", false)))
+                }
+            }
+        }
+    }
+
+    private fun parsePendingApprovalsArray(arr: JSONArray?): List<PendingApprovalUi> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                add(
+                    PendingApprovalUi(
+                        id = o.optString("id", "$i"),
+                        cascadeId = o.optString("cascade_id", ""),
+                        trajectoryId = o.optString("trajectory_id", ""),
+                        stepIndex = o.optInt("step_index", 0),
+                        kind = o.optString("kind", ""),
+                        title = o.optString("title", "Permission Required"),
+                        reason = o.optString("reason", "Allow action?"),
+                        detail = o.optString("detail", ""),
+                        suggestedKey = o.optString("suggested_key", ""),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseAlwaysAllowArray(arr: JSONArray?): List<AlwaysAllowRuleUi> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val k = o.optString("key", "").trim()
+                if (k.isNotEmpty()) {
+                    add(AlwaysAllowRuleUi(key = k, label = o.optString("label", k), addedAt = o.optString("added_at", "")))
+                }
+            }
+        }
+    }
+
+    private suspend fun switchAgyAccount(email: String) {
+        val wasInVoice = voice.isRunning
+        if (wasInVoice) {
+            voice.stopCall()
+        }
+        runCatching {
+            val body = JSONObject().put("email", email.trim()).toString()
+            postDaemon("/api/agy/accounts/switch", body)
+            refreshDaemonState(probeVersions = false)
+            _snapshot.update { it.copy(userNotice = "Switched Antigravity & Live Voice to $email") }
+            if (wasInVoice) {
+                delay(700)
+                toggleVoiceCall()
+            }
+        }.onFailure { err ->
+            _snapshot.update { it.copy(userNotice = "Switch failed: ${err.message}") }
+        }
+    }
+
+    private suspend fun removeAgyAccount(email: String) {
+        runCatching {
+            val body = JSONObject().put("email", email.trim()).toString()
+            postDaemon("/api/agy/accounts/remove", body)
+            refreshDaemonState(probeVersions = false)
+            _snapshot.update { it.copy(userNotice = "Removed account $email") }
+        }.onFailure { err ->
+            _snapshot.update { it.copy(userNotice = "Remove failed: ${err.message}") }
+        }
+    }
+
+    private suspend fun respondAgyApproval(intent: QuickCodeIntent.RespondAgyApproval) {
+        runCatching {
+            val body = JSONObject()
+                .put("cascade_id", intent.cascadeId)
+                .put("trajectory_id", intent.trajectoryId)
+                .put("step_index", intent.stepIndex)
+                .put("kind", intent.kind)
+                .put("allow", intent.allow)
+                .put("scope", intent.scope)
+                .put("suggested_key", intent.suggestedKey)
+                .put("label", intent.label)
+                .toString()
+            val raw = postDaemon("/api/agy/approvals/respond", body)
+            val obj = JSONObject(raw)
+            val remaining = parsePendingApprovalsArray(obj.optJSONArray("pending"))
+            val rules = parseAlwaysAllowArray(obj.optJSONArray("always_allow"))
+            _snapshot.update { cur ->
+                cur.copy(
+                    pendingApprovals = remaining,
+                    alwaysAllowRules = rules,
+                    userNotice = when {
+                        !intent.allow -> "Denied: ${intent.label.ifBlank { "tool request" }}"
+                        intent.scope == "always" -> "Always allowed: ${intent.label.ifBlank { intent.suggestedKey }}"
+                        else -> "Allowed once: ${intent.label.ifBlank { "tool request" }}"
+                    },
+                )
+            }
+            approvalNotifier.syncPendingApprovals(remaining)
+        }.onFailure { err ->
+            _snapshot.update { it.copy(userNotice = "Approval response failed: ${err.message}") }
+        }
+    }
 
     private fun syncActiveThread(cur: QuickCodeSnapshot, msgs: List<ChatMessageUi> = cur.chatMessages): List<ChatThreadUi> {
         val tid = cur.activeThreadId.ifBlank { "thread-default" }
@@ -210,9 +331,13 @@ internal class QuickCodeGateway(
                         chatThreads = syncedThreads,
                         chatMessages = cur.chatMessages,
                         routines = cur.routines,
+                        autoFillProfile = cur.autoFillProfile,
                     ),
                 )
             }
+            QuickCodeAccessibilityService.syncOverlayChat(
+                _snapshot.value.chatMessages.map { m -> m.text to (m.role == ChatRole.USER) },
+            )
         }
     }
 
@@ -583,6 +708,33 @@ internal class QuickCodeGateway(
                     cur.copy(micGranted = intent.micGranted, notificationsGranted = intent.notificationsGranted)
                 }
             }
+            is QuickCodeIntent.SwitchAgyAccount -> scope.launch { switchAgyAccount(intent.email) }
+            is QuickCodeIntent.RemoveAgyAccount -> scope.launch { removeAgyAccount(intent.email) }
+            is QuickCodeIntent.RespondAgyApproval -> scope.launch { respondAgyApproval(intent) }
+            is QuickCodeIntent.RemoveAlwaysAllowRule -> scope.launch {
+                runCatching {
+                    val body = JSONObject().put("key", intent.key).toString()
+                    postDaemon("/api/agy/approvals/rules/remove", body)
+                    refreshDaemonState(probeVersions = false)
+                }
+            }
+            is QuickCodeIntent.SaveAutoFillProfile -> {
+                _snapshot.update { cur ->
+                    cur.copy(
+                        autoFillProfile = intent.profile,
+                        userNotice = "Saved Auto-Fill profile",
+                    )
+                }
+                persistStateSnapshot()
+            }
+            is QuickCodeIntent.AutoFillCurrentScreen -> scope.launch {
+                val svc = QuickCodeAccessibilityService.instance
+                if (svc == null) {
+                    _snapshot.update { it.copy(userNotice = "Enable Accessibility in Phone tab for Auto-Fill") }
+                    return@launch
+                }
+                svc.autoFillScreen(_snapshot.value.autoFillProfile, intent.extraFields)
+            }
         }
     }
 
@@ -690,6 +842,7 @@ internal class QuickCodeGateway(
             scope.launch {
                 when {
                     cmd == "__toggle_voice__" -> toggleVoiceCall()
+                    cmd == "__autofill__" -> dispatch(QuickCodeIntent.AutoFillCurrentScreen())
                     cmd.startsWith("open ", ignoreCase = true) -> dispatch(QuickCodeIntent.LaunchAppByQuery(cmd.drop(5)))
                     cmd.startsWith("tap ", ignoreCase = true) || cmd.startsWith("tap #", ignoreCase = true) -> {
                         val idx = cmd.drop(4).trim().removePrefix("#").trim().toIntOrNull()
@@ -954,6 +1107,9 @@ internal class QuickCodeGateway(
             runCatching {
                 val hubJson = hubRaw?.let(::JSONObject)
                 val loginJson = loginRaw?.let(::JSONObject)
+                val accountsList = parseAccountsArray(hubJson?.optJSONArray("accounts"))
+                val approvalsList = parsePendingApprovalsArray(hubJson?.optJSONArray("pending_approvals"))
+                val rulesList = parseAlwaysAllowArray(hubJson?.optJSONArray("always_allow_rules"))
                 _snapshot.update { cur ->
                     val agyDisk = diskBinaryPath(AgentKind.ANTIGRAVITY) != null
                     val agyCat = cur.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }?.installed == true
@@ -969,12 +1125,18 @@ internal class QuickCodeGateway(
                             voiceState = hubJson?.optString("voice_state", prev.voiceState) ?: prev.voiceState,
                             loggedIn = hubJson?.optBoolean("logged_in", prev.loggedIn) ?: prev.loggedIn,
                             email = hubJson?.optString("email", prev.email) ?: prev.email,
+                            accounts = if (hubJson != null) accountsList else prev.accounts,
                             loginState = loginJson?.optString("state", prev.loginState) ?: prev.loginState,
                             loginUrl = loginJson?.optString("action_url", prev.loginUrl)?.ifBlank { prev.loginUrl } ?: prev.loginUrl,
                             loginError = loginJson?.optString("error", prev.loginError) ?: prev.loginError,
                             lastError = hubJson?.optString("last_error", prev.lastError) ?: prev.lastError,
                         ),
+                        pendingApprovals = if (hubJson != null) approvalsList else cur.pendingApprovals,
+                        alwaysAllowRules = if (hubJson != null) rulesList else cur.alwaysAllowRules,
                     )
+                }
+                if (hubJson != null) {
+                    approvalNotifier.syncPendingApprovals(approvalsList)
                 }
             }
         }
@@ -1590,6 +1752,19 @@ internal class QuickCodeGateway(
                     onFailure = { err -> "Shell failed: ${err.message}" },
                 )
                 appendSystemActionMessage(summary, ok = ok)
+                notifyVoiceActionResult(summary)
+            }
+            is VoiceAction.AutoFill -> {
+                val svc = QuickCodeAccessibilityService.instance
+                if (svc == null) {
+                    val err = "Accessibility off — enable QuickCode Smart Automation in Phone tab for Auto-Fill"
+                    appendSystemActionMessage(err, ok = false)
+                    notifyVoiceActionResult(err)
+                    return
+                }
+                val res = svc.autoFillScreen(_snapshot.value.autoFillProfile, action.hints)
+                val summary = res.fold({ it }, { it.message ?: "Auto-fill failed" })
+                appendSystemActionMessage(summary, ok = res.isSuccess)
                 notifyVoiceActionResult(summary)
             }
             is VoiceAction.PhoneNav -> {

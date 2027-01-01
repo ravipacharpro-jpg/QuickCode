@@ -37,11 +37,14 @@ type StatusSnapshot struct {
 	CsrfToken  string   `json:"csrf_token,omitempty"`
 	VoiceReady bool     `json:"voice_ready"`
 	VoiceState string   `json:"voice_state"`
-	LoggedIn   bool     `json:"logged_in"`
-	AuthMethod string   `json:"auth_method"`
-	Email      string   `json:"email,omitempty"`
-	LastError  string   `json:"last_error,omitempty"`
-	Logs       []string `json:"logs,omitempty"`
+	LoggedIn         bool              `json:"logged_in"`
+	AuthMethod       string            `json:"auth_method"`
+	Email            string            `json:"email,omitempty"`
+	Accounts         []AccountInfo     `json:"accounts,omitempty"`
+	PendingApprovals []PendingApproval `json:"pending_approvals,omitempty"`
+	AlwaysAllowRules []AlwaysAllowRule `json:"always_allow_rules,omitempty"`
+	LastError        string            `json:"last_error,omitempty"`
+	Logs             []string          `json:"logs,omitempty"`
 }
 
 type LoginSnapshot struct {
@@ -86,10 +89,12 @@ type Supervisor struct {
 	lastErr    string
 	logs       []string
 	login      *loginSession
-	authStamp  time.Time
-	authLogged bool
-	authMethod string
-	authEmail  string
+	authStamp     time.Time
+	authLogged    bool
+	authMethod    string
+	authEmail     string
+	approvalsMu   sync.Mutex
+	cachedPending []PendingApproval
 }
 
 func NewSupervisor(homeDir, workspace string, agentdPort int, agentdTok string) *Supervisor {
@@ -152,20 +157,7 @@ func (s *Supervisor) syncVoiceAuth() {
 		}
 	}
 	if len(tokenData) > 0 {
-		targets := []string{
-			filepath.Join(gemDir, "quickcode", "antigravity-oauth-token-unified"),
-			filepath.Join(gemDir, "antigravity-cli", "antigravity-oauth-token-unified"),
-			filepath.Join(gemDir, "jetski-standalone-oauth-token-unified"),
-			filepath.Join(gemDir, "jetski-standalone-oauth-token"),
-		}
-		for _, dst := range targets {
-			if existing, err := os.ReadFile(dst); err == nil && string(existing) == string(tokenData) {
-				continue
-			}
-			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err == nil {
-				_ = os.WriteFile(dst, tokenData, 0o600)
-			}
-		}
+		s.writeTokenFiles(tokenData, nil)
 	}
 
 	for _, srcDir := range []string{"quickcode", "antigravity-cli"} {
@@ -180,8 +172,12 @@ func (s *Supervisor) syncVoiceAuth() {
 					_ = os.WriteFile(dst, data, 0o600)
 				}
 			}
-			break
+			s.snapshotAccountFiles(tokenData, data)
+			return
 		}
+	}
+	if len(tokenData) > 0 {
+		s.snapshotAccountFiles(tokenData, nil)
 	}
 }
 
@@ -250,6 +246,8 @@ func (s *Supervisor) StartLogin() (LoginSnapshot, error) {
 		return LoginSnapshot{}, errors.New("agy is not installed yet")
 	}
 	s.CancelLogin()
+	// Snapshot existing account cleanly so adding a new Gmail never overwrites saved accounts.
+	s.clearActiveTokenFilesForAddAccount()
 
 	cmd := exec.Command(bin, "login", "--no-browser")
 	cmd.Env = s.hubEnv("quickcode")
@@ -427,6 +425,19 @@ func (s *Supervisor) CancelLogin() {
 		_ = syscall.Kill(-ls.cmd.Process.Pid, syscall.SIGKILL)
 	}
 	ls.mu.Unlock()
+	// Restore previously active saved account if login was aborted mid-way
+	if active := s.ActiveAccountEmail(); active != "" && len(s.tokenFiles()) > 0 {
+		hasTok := false
+		for _, p := range s.tokenFiles() {
+			if st, err := os.Stat(p); err == nil && st.Size() > 0 {
+				hasTok = true
+				break
+			}
+		}
+		if !hasTok {
+			_ = s.SwitchAccount(context.Background(), active)
+		}
+	}
 }
 
 func (s *Supervisor) Logout() {
@@ -859,31 +870,38 @@ func (s *Supervisor) Stop() {
 func (s *Supervisor) Status(ctx context.Context) StatusSnapshot {
 	bin := s.resolveAgy()
 	loggedIn, method, email := s.CheckAuth(ctx)
+	accounts := s.ListAccounts()
+	rules := s.ListAlwaysAllow()
 
 	s.mu.Lock()
 	running := s.cmd != nil && s.cmd.Process != nil
 	s.mu.Unlock()
 
+	var approvals []PendingApproval
 	if running {
 		s.probeHub()
+		approvals = s.PollApprovals(ctx)
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	logsCopy := append([]string(nil), s.logs...)
 	return StatusSnapshot{
-		Installed:  bin != "",
-		BinaryPath: bin,
-		Running:    s.cmd != nil && s.cmd.Process != nil,
-		HubPort:    s.hubPort,
-		CsrfToken:  s.csrfToken,
-		VoiceReady: s.voiceOK,
-		VoiceState: s.voiceMsg,
-		LoggedIn:   loggedIn,
-		AuthMethod: method,
-		Email:      email,
-		LastError:  s.lastErr,
-		Logs:       logsCopy,
+		Installed:        bin != "",
+		BinaryPath:       bin,
+		Running:          s.cmd != nil && s.cmd.Process != nil,
+		HubPort:          s.hubPort,
+		CsrfToken:        s.csrfToken,
+		VoiceReady:       s.voiceOK,
+		VoiceState:       s.voiceMsg,
+		LoggedIn:         loggedIn,
+		AuthMethod:       method,
+		Email:            email,
+		Accounts:         accounts,
+		PendingApprovals: approvals,
+		AlwaysAllowRules: rules,
+		LastError:        s.lastErr,
+		Logs:             logsCopy,
 	}
 }
 

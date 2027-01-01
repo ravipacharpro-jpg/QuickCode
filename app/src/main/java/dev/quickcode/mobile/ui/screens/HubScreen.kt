@@ -1265,6 +1265,54 @@ internal fun HubScreen(
                     }
                 }
 
+                if (agyInstalled && hub.loggedIn) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Google Accounts", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.InkMuted)
+                        Text(
+                            text = "+ Add Account",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = QuickCodeColors.Accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    dispatch(QuickCodeIntent.StartGoogleLogin)
+                                    showControlSheet = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (hub.accounts.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            hub.accounts.forEach { acc ->
+                                FilterChip(
+                                    selected = acc.active,
+                                    onClick = {
+                                        if (!acc.active) dispatch(QuickCodeIntent.SwitchAgyAccount(acc.email))
+                                    },
+                                    label = {
+                                        Text(
+                                            text = if (acc.active) "✓ ${acc.email}" else acc.email,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = QuickCodeColors.AccentDim,
+                                        selectedLabelColor = QuickCodeColors.Accent,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (state.chatMessages.isNotEmpty()) {
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth().height(QuickCodeSpace.ControlH),

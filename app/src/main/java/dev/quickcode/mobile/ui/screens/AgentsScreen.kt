@@ -551,6 +551,59 @@ private fun AgentDetailSheet(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Google Accounts (${state.agyHub.accounts.size})", style = MaterialTheme.typography.labelLarge, color = QuickCodeColors.InkPrimary)
+                    OutlinedButton(
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        onClick = {
+                            dispatch(QuickCodeIntent.StartGoogleLogin)
+                            dispatch(QuickCodeIntent.SelectTab(QuickCodeTab.VOICE))
+                            onDismiss()
+                        },
+                    ) { Text("+ Add Account", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
+                }
+                state.agyHub.accounts.forEach { acc ->
+                    Surface(
+                        color = QuickCodeColors.Obsidian,
+                        border = BorderStroke(0.75.dp, if (acc.active) QuickCodeColors.Accent else QuickCodeColors.SurfaceBorder),
+                        shape = QuickCodeCardDefaults.CompactShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = acc.email,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (acc.active) QuickCodeColors.Cyan else QuickCodeColors.InkPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (acc.active) {
+                                Text("Active", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.Accent)
+                            } else {
+                                OutlinedButton(
+                                    modifier = Modifier.height(30.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    onClick = { dispatch(QuickCodeIntent.SwitchAgyAccount(acc.email)) },
+                                ) { Text("Switch", style = MaterialTheme.typography.labelSmall) }
+                            }
+                            if (state.agyHub.accounts.size > 1) {
+                                OutlinedButton(
+                                    modifier = Modifier.height(30.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    onClick = { dispatch(QuickCodeIntent.RemoveAgyAccount(acc.email)) },
+                                ) { Text("✕", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.Coral) }
+                            }
+                        }
+                    }
+                }
             }
 
             if (item.installLog.isNotBlank()) {

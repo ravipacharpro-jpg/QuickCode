@@ -318,6 +318,7 @@ class QuickCodeAccessibilityService : AccessibilityService() {
             if (x == null || y == null) {
                 return Result.failure(IllegalArgumentException("tap_xy requires 'x,y' coordinates"))
             }
+            overlayHost?.showCursorAt(x, y, "Tapping screen")
             val tickBefore = snapshotTick.get()
             val ok = dispatchTap(x, y)
             val proved = awaitWindowMutation(tickBefore, fg)
@@ -358,6 +359,10 @@ class QuickCodeAccessibilityService : AccessibilityService() {
             }
         }
 
+        val r = Rect()
+        nodeInfo.getBoundsInScreen(r)
+        overlayHost?.showCursorAt(r.exactCenterX(), r.exactCenterY(), "$action: ${snap.label.take(20)}")
+
         val tickBefore = snapshotTick.get()
 
         // ACT
@@ -367,8 +372,6 @@ class QuickCodeAccessibilityService : AccessibilityService() {
                 if (nodeInfo.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     true
                 } else {
-                    val r = Rect()
-                    nodeInfo.getBoundsInScreen(r)
                     dispatchTap(r.exactCenterX(), r.exactCenterY())
                 }
             }
@@ -394,6 +397,75 @@ class QuickCodeAccessibilityService : AccessibilityService() {
         val summary = "PROVED $action on #${snap.index} \"${snap.label.take(32)}\" (domChanged=$proved, ime=$imeActive)"
         _state.update { it.copy(lastProof = summary) }
         return Result.success(summary)
+    }
+
+    /**
+     * Walks editable fields on the foreground screen, matches labels/viewIds against saved AutoFillProfile
+     * + optional overrides, glides the visual Automation Cursor to each field, and fills them.
+     */
+    internal suspend fun autoFillScreen(
+        profile: dev.quickcode.mobile.domain.AutoFillProfileUi,
+        overrides: Map<String, String> = emptyMap(),
+    ): Result<String> {
+        val preNodes = collectNodes()
+        val snapshots = preNodes.mapIndexed { idx, (_, s) -> s.copy(index = idx) }
+        val fg = _state.value.foregroundPackage.ifBlank { snapshots.firstOrNull()?.packageName.orEmpty() }
+        SensitivityGuard.detectScreenHandoff(fg, snapshots)?.let { h ->
+            _state.update { it.copy(handoffRequired = h, lastProof = "HANDOFF: ${h.reason}") }
+            showInlineSheet(h.reason)
+            return Result.failure(IllegalStateException("USER_HANDOFF_REQUIRED: ${h.reason}"))
+        }
+
+        val editablePairs = preNodes.indices
+            .map { idx -> preNodes[idx].first to snapshots[idx] }
+            .filter { (_, s) -> s.editable && !s.isPassword }
+        if (editablePairs.isEmpty()) {
+            return Result.failure(IllegalStateException("No fillable fields found on current screen."))
+        }
+
+        var filledCount = 0
+        val filledLabels = mutableListOf<String>()
+        for ((node, snap) in editablePairs) {
+            if (SensitivityGuard.isTargetSensitive(snap) != null) continue
+            val keyText = "${snap.label} ${snap.viewId}".lowercase()
+            val value = matchFieldValue(keyText, profile, overrides)
+            if (value.isBlank()) continue
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            overlayHost?.showCursorAt(r.exactCenterX(), r.exactCenterY(), "Filling ${snap.label.ifBlank { "field" }}")
+            delay(220)
+            if (typeIntoNodeVerified(node, snap, value, submit = false)) {
+                filledCount++
+                filledLabels += snap.label.ifBlank { "#${snap.index}" }
+            }
+        }
+        refreshTreeInternal()
+        if (filledCount == 0) {
+            val msg = "No matching profile fields found (save your Auto-Fill details in Phone tab)."
+            _state.update { it.copy(lastProof = msg) }
+            return Result.failure(IllegalStateException(msg))
+        }
+        val summary = "Auto-filled $filledCount field(s): ${filledLabels.joinToString(", ")}"
+        _state.update { it.copy(lastProof = summary) }
+        return Result.success(summary)
+    }
+
+    private fun matchFieldValue(
+        key: String,
+        p: dev.quickcode.mobile.domain.AutoFillProfileUi,
+        overrides: Map<String, String>,
+    ): String {
+        for ((k, v) in overrides) {
+            if (k.isNotBlank() && v.isNotBlank() && key.contains(k.lowercase())) return v
+        }
+        return when {
+            key.contains("email") || key.contains("e-mail") || key.contains("mail") -> p.email
+            key.contains("phone") || key.contains("mobile") || key.contains("tel") || key.contains("number") -> p.phone
+            key.contains("city") || key.contains("town") -> p.city
+            key.contains("address") || key.contains("street") || key.contains("location") -> p.address
+            key.contains("name") || key.contains("user") -> p.fullName
+            else -> ""
+        }
     }
 
     private suspend fun triggerImeEnter(node: AccessibilityNodeInfo?): Boolean {
@@ -579,6 +651,10 @@ class QuickCodeAccessibilityService : AccessibilityService() {
             instance?.let { svc ->
                 svc.mainHandler.post { svc.overlayHost?.setForegroundSuppressed(inSelf) }
             }
+        }
+
+        internal fun syncOverlayChat(lines: List<Pair<String, Boolean>>) {
+            instance?.overlayHost?.updateChatLines(lines)
         }
     }
 }

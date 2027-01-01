@@ -81,6 +81,38 @@ data class RuntimeStatusUi(
     val error: String = "",
 )
 
+data class AgyAccountUi(
+    val email: String,
+    val addedAt: String = "",
+    val active: Boolean = false,
+)
+
+data class PendingApprovalUi(
+    val id: String,
+    val cascadeId: String,
+    val trajectoryId: String,
+    val stepIndex: Int,
+    val kind: String,
+    val title: String,
+    val reason: String,
+    val detail: String = "",
+    val suggestedKey: String = "",
+)
+
+data class AlwaysAllowRuleUi(
+    val key: String,
+    val label: String,
+    val addedAt: String = "",
+)
+
+data class AutoFillProfileUi(
+    val fullName: String = "",
+    val email: String = "",
+    val phone: String = "",
+    val city: String = "",
+    val address: String = "",
+)
+
 data class AgyHubUiState(
     val installed: Boolean = false,
     val running: Boolean = false,
@@ -90,6 +122,7 @@ data class AgyHubUiState(
     val voiceState: String = "stopped",
     val loggedIn: Boolean = false,
     val email: String = "",
+    val accounts: List<AgyAccountUi> = emptyList(),
     val loginState: String = "idle",
     val loginUrl: String = "",
     val loginError: String = "",
@@ -235,6 +268,9 @@ internal data class QuickCodeSnapshot(
     val gitDiffText: String = "",
     val pty: PtyTerminalState = PtyTerminalState(),
     val channels: ChannelsUiState = ChannelsUiState(),
+    val pendingApprovals: List<PendingApprovalUi> = emptyList(),
+    val alwaysAllowRules: List<AlwaysAllowRuleUi> = emptyList(),
+    val autoFillProfile: AutoFillProfileUi = AutoFillProfileUi(),
 )
 
 sealed interface QuickCodeIntent {
@@ -330,4 +366,19 @@ sealed interface QuickCodeIntent {
     data class AddRoutine(val title: String, val prompt: String, val category: String = "Daily") : QuickCodeIntent
     data class DeleteRoutine(val routineId: String) : QuickCodeIntent
     data class UpdatePermissions(val micGranted: Boolean, val notificationsGranted: Boolean) : QuickCodeIntent
+    data class SwitchAgyAccount(val email: String) : QuickCodeIntent
+    data class RemoveAgyAccount(val email: String) : QuickCodeIntent
+    data class RespondAgyApproval(
+        val cascadeId: String,
+        val trajectoryId: String,
+        val stepIndex: Int,
+        val kind: String,
+        val allow: Boolean,
+        val scope: String = "once",
+        val suggestedKey: String = "",
+        val label: String = "",
+    ) : QuickCodeIntent
+    data class RemoveAlwaysAllowRule(val key: String) : QuickCodeIntent
+    data class SaveAutoFillProfile(val profile: AutoFillProfileUi) : QuickCodeIntent
+    data class AutoFillCurrentScreen(val extraFields: Map<String, String> = emptyMap()) : QuickCodeIntent
 }

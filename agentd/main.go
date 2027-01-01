@@ -359,6 +359,84 @@ func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, inst *i
 		hub.Logout()
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
+	mux.HandleFunc("/api/agy/accounts/switch", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Email string `json:"email"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := hub.SwitchAccount(r.Context(), body.Email); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, hub.Status(r.Context()))
+	})
+	mux.HandleFunc("/api/agy/accounts/remove", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Email string `json:"email"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := hub.RemoveAccount(r.Context(), body.Email); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, hub.Status(r.Context()))
+	})
+	mux.HandleFunc("/api/agy/approvals", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"pending":      hub.PollApprovals(r.Context()),
+			"always_allow": hub.ListAlwaysAllow(),
+		})
+	})
+	mux.HandleFunc("/api/agy/approvals/respond", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body agyhub.RespondApprovalRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		pending, err := hub.RespondApproval(r.Context(), body, nil)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":           true,
+			"pending":      pending,
+			"always_allow": hub.ListAlwaysAllow(),
+		})
+	})
+	mux.HandleFunc("/api/agy/approvals/rules/remove", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Key string `json:"key"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		rules := hub.RemoveAlwaysAllow(body.Key)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "always_allow": rules})
+	})
 
 	// Phase 3 Telegram & Webhook Channel Bridge routes
 	mux.HandleFunc("/api/channels/config", func(w http.ResponseWriter, r *http.Request) {

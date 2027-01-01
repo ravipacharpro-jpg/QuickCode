@@ -10,6 +10,7 @@ import dev.quickcode.mobile.data.voice.VoiceActionRouter
 import dev.quickcode.mobile.domain.AgentCatalogItem
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AudioOutputRoute
+import dev.quickcode.mobile.domain.AutoFillProfileUi
 import dev.quickcode.mobile.domain.BootstrapPhase
 import dev.quickcode.mobile.domain.ChannelsUiState
 import dev.quickcode.mobile.domain.ChatMessageUi
@@ -217,6 +218,7 @@ class QuickCodeModelsTest {
                 hasExplicitAgent = true,
                 activeThreadId = "t-1",
                 chatThreads = listOf(t1, t2),
+                autoFillProfile = AutoFillProfileUi(fullName = "Ravi", email = "ravi@example.com", phone = "9876543210"),
             ),
         )
         val loaded = store.load()
@@ -224,6 +226,15 @@ class QuickCodeModelsTest {
         assertEquals("t-1", loaded.activeThreadId)
         assertEquals(2, loaded.chatThreads.size)
         assertEquals("Build App", loaded.chatThreads[0].title)
+        assertEquals("Ravi", loaded.autoFillProfile.fullName)
+        assertEquals("ravi@example.com", loaded.autoFillProfile.email)
+
+        val autoFillRouter = VoiceActionRouter()
+        val afActs = autoFillRouter.routeModelDirective("[ACTION:autofill|name=Ravi,email=ravi@example.com]")
+        assertEquals(1, afActs.size)
+        val af = afActs[0] as VoiceAction.AutoFill
+        assertEquals("Ravi", af.hints["name"])
+        assertEquals("ravi@example.com", af.hints["email"])
 
         val snap = QuickCodeSnapshot(
             pty = PtyTerminalState(running = true, transcript = "$ ls", exitCode = null),

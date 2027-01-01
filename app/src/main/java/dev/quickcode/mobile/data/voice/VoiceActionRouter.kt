@@ -19,6 +19,7 @@ internal sealed interface VoiceAction {
     data class TypeText(val query: String?, val text: String, val submit: Boolean = false) : VoiceAction
     data class SwitchTab(val tab: String) : VoiceAction
     data class ExecShell(val command: String) : VoiceAction
+    data class AutoFill(val hints: Map<String, String>) : VoiceAction
     data object Enter : VoiceAction
     data object ReadScreen : VoiceAction
     data class DelegateCoding(val prompt: String) : VoiceAction
@@ -91,7 +92,7 @@ internal class VoiceActionRouter {
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
         )
         private val actionTagRegex = Regex(
-            """\[ACTION:(open_app|open_url|search|dial|settings|nav|scroll|tap|long_tap|tap_xy|type|type_submit|enter|read_screen|switch_tab|shell|exec|delegate)\|([^\]]*)\]""",
+            """\[ACTION:(open_app|open_url|search|dial|settings|nav|scroll|tap|long_tap|tap_xy|type|type_submit|enter|read_screen|switch_tab|shell|exec|autofill|delegate)\|([^\]]*)\]""",
             RegexOption.IGNORE_CASE,
         )
         private val incompleteTagTailRegex = Regex("""\[(?:ACTION|DELEGATE_TASK|/DELEGATE_TASK)[^\]]*$""", RegexOption.IGNORE_CASE)
@@ -220,6 +221,7 @@ internal class VoiceActionRouter {
                     "read_screen" -> VoiceAction.ReadScreen
                     "switch_tab" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.SwitchTab(it) }
                     "shell", "exec" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.ExecShell(it) }
+                    "autofill" -> VoiceAction.AutoFill(parseKeyValueHints(arg))
                     "delegate" -> arg.takeIf { it.isNotEmpty() }?.let { VoiceAction.DelegateCoding(it) }
                     else -> null
                 }
@@ -379,6 +381,19 @@ internal class VoiceActionRouter {
             } else {
                 VoiceAction.TypeText(query = null, text = raw.trim(), submit = submit)
             }
+        }
+
+        private fun parseKeyValueHints(raw: String): Map<String, String> {
+            val out = linkedMapOf<String, String>()
+            raw.split(',', ';').forEach { part ->
+                val idx = part.indexOf('=')
+                if (idx > 0) {
+                    val k = part.substring(0, idx).trim()
+                    val v = part.substring(idx + 1).trim()
+                    if (k.isNotEmpty() && v.isNotEmpty()) out[k] = v
+                }
+            }
+            return out
         }
 
         private fun extractAttr(attrs: String, name: String): String {

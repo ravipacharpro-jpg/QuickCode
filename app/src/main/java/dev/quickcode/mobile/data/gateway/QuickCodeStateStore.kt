@@ -2,6 +2,7 @@ package dev.quickcode.mobile.data.gateway
 
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AudioOutputRoute
+import dev.quickcode.mobile.domain.AutoFillProfileUi
 import dev.quickcode.mobile.domain.ChatMessageUi
 import dev.quickcode.mobile.domain.ChatRole
 import dev.quickcode.mobile.domain.ChatTextSize
@@ -25,6 +26,7 @@ internal data class PersistedQuickCodeState(
     val chatThreads: List<ChatThreadUi> = emptyList(),
     val chatMessages: List<ChatMessageUi> = emptyList(),
     val routines: List<RoutineUi> = defaultRoutines(),
+    val autoFillProfile: AutoFillProfileUi = AutoFillProfileUi(),
 ) {
     companion object {
         fun defaultRoutines(): List<RoutineUi> = listOf(
@@ -143,6 +145,19 @@ internal class QuickCodeStateStore(private val file: File) {
                 PersistedQuickCodeState.defaultRoutines()
             }
 
+            val afObj = root.optJSONObject("autofill_profile")
+            val autoFill = if (afObj != null) {
+                AutoFillProfileUi(
+                    fullName = afObj.optString("full_name", ""),
+                    email = afObj.optString("email", ""),
+                    phone = afObj.optString("phone", ""),
+                    city = afObj.optString("city", ""),
+                    address = afObj.optString("address", ""),
+                )
+            } else {
+                AutoFillProfileUi()
+            }
+
             PersistedQuickCodeState(
                 selectedAgent = agent,
                 hasExplicitAgent = hasExplicit,
@@ -157,6 +172,7 @@ internal class QuickCodeStateStore(private val file: File) {
                 chatThreads = decodedThreads,
                 chatMessages = activeMsgs,
                 routines = routines,
+                autoFillProfile = autoFill,
             )
         }.getOrDefault(PersistedQuickCodeState())
     }
@@ -258,6 +274,15 @@ internal class QuickCodeStateStore(private val file: File) {
                 )
             }
             root.put("routines", routinesArr)
+            root.put(
+                "autofill_profile",
+                JSONObject()
+                    .put("full_name", state.autoFillProfile.fullName)
+                    .put("email", state.autoFillProfile.email)
+                    .put("phone", state.autoFillProfile.phone)
+                    .put("city", state.autoFillProfile.city)
+                    .put("address", state.autoFillProfile.address),
+            )
 
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(root.toString(), Charsets.UTF_8)
