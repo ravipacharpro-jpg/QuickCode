@@ -1002,6 +1002,7 @@ internal class QuickCodeGateway(
                             noKeyReady = ocJson.optBoolean("no_key_ready", cur.openCode.noKeyReady),
                             activeModel = ocJson.optString("active_model", cur.openCode.activeModel).ifBlank { cur.openCode.activeModel },
                             mode = ocJson.optString("mode", cur.openCode.mode).ifBlank { cur.openCode.mode },
+                            effort = ocJson.optString("effort", cur.openCode.effort).ifBlank { cur.openCode.effort },
                             mcpConfigured = ocJson.optBoolean("mcp_configured", cur.openCode.mcpConfigured),
                             ollamaUrl = ocJson.optString("ollama_url", cur.openCode.ollamaUrl).ifBlank { cur.openCode.ollamaUrl },
                             ollamaModels = ollamaList,
@@ -1027,6 +1028,7 @@ internal class QuickCodeGateway(
                         agyConfig = cur.agyConfig.copy(
                             model = j.optString("model", cur.agyConfig.model),
                             mode = j.optString("mode", cur.agyConfig.mode).ifBlank { cur.agyConfig.mode },
+                            effort = j.optString("effort", cur.agyConfig.effort).ifBlank { cur.agyConfig.effort },
                             voiceName = j.optString("voice_name", cur.agyConfig.voiceName).ifBlank { cur.agyConfig.voiceName },
                             availableModels = modelsArr?.let { a -> List(a.length()) { a.optString(it) } } ?: cur.agyConfig.availableModels,
                             availableModes = modesArr?.let { a -> List(a.length()) { a.optString(it) } }?.filter { it.isNotBlank() }?.ifEmpty { cur.agyConfig.availableModes } ?: cur.agyConfig.availableModes,
@@ -1061,6 +1063,7 @@ internal class QuickCodeGateway(
                 .put("model", cleanModel)
                 .put("ollama_url", intent.ollamaUrl.trim())
                 .put("mode", intent.mode.trim())
+                .put("effort", intent.effort.trim())
                 .put("custom_provider", intent.customProvider.trim())
                 .put("custom_base_url", intent.customBaseUrl.trim())
                 .put("custom_api_key", intent.customApiKey.trim())
@@ -1072,6 +1075,7 @@ internal class QuickCodeGateway(
                     openCode = cur.openCode.copy(
                         activeModel = cleanModel.ifBlank { cur.openCode.activeModel },
                         mode = intent.mode.ifBlank { cur.openCode.mode },
+                        effort = intent.effort.ifBlank { cur.openCode.effort },
                     ),
                     userNotice = "Saved OpenCode settings",
                 )
@@ -1089,6 +1093,7 @@ internal class QuickCodeGateway(
             val body = JSONObject()
                 .put("model", intent.model.trim())
                 .put("mode", intent.mode.trim())
+                .put("effort", intent.effort.trim())
                 .put("voice_name", intent.voiceName.trim())
                 .toString()
             postDaemon("/api/agy/config", body)
@@ -1097,6 +1102,7 @@ internal class QuickCodeGateway(
                     agyConfig = cur.agyConfig.copy(
                         model = intent.model.trim(),
                         mode = intent.mode.ifBlank { cur.agyConfig.mode },
+                        effort = intent.effort.ifBlank { cur.agyConfig.effort },
                         voiceName = intent.voiceName.ifBlank { cur.agyConfig.voiceName },
                     ),
                     userNotice = "Saved Antigravity settings",

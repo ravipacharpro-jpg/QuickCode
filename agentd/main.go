@@ -279,13 +279,14 @@ func newHandler(token string, reg *agents.Registry, ch *channels.Bridge, inst *i
 		var body struct {
 			Model     string `json:"model"`
 			Mode      string `json:"mode"`
+			Effort    string `json:"effort"`
 			VoiceName string `json:"voice_name"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		st, err := reg.ConfigureAgy(body.Model, body.Mode, body.VoiceName)
+		st, err := reg.ConfigureAgy(body.Model, body.Mode, body.VoiceName, body.Effort)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error(), "status": st})
 			return

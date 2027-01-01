@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -27,6 +28,7 @@ type OpenCodeStatus struct {
 	BinaryPath     string   `json:"binary_path,omitempty"`
 	ActiveModel    string   `json:"active_model"`
 	Mode           string   `json:"mode"`
+	Effort         string   `json:"effort"`
 	NoKeyReady     bool     `json:"no_key_ready"`
 	McpConfigured  bool     `json:"mcp_configured"`
 	OllamaURL      string   `json:"ollama_url,omitempty"`
@@ -41,6 +43,7 @@ type OpenCodeStatus struct {
 type OpenCodeConfigParams struct {
 	Model          string `json:"model"`
 	Mode           string `json:"mode"`
+	Effort         string `json:"effort"`
 	OllamaURL      string `json:"ollama_url"`
 	CustomProvider string `json:"custom_provider"`
 	CustomBaseURL  string `json:"custom_base_url"`
@@ -51,6 +54,7 @@ type OpenCodeConfigParams struct {
 type AgyStatus struct {
 	Model           string   `json:"model"`
 	Mode            string   `json:"mode"`
+	Effort          string   `json:"effort"`
 	VoiceName       string   `json:"voice_name"`
 	AvailableModels []string `json:"available_models"`
 	AvailableModes  []string `json:"available_modes"`
@@ -59,11 +63,13 @@ type AgyStatus struct {
 
 type agentPrefs struct {
 	OpenCodeMode   string `json:"opencode_mode,omitempty"`
+	OpenCodeEffort string `json:"opencode_effort,omitempty"`
 	CustomProvider string `json:"custom_provider,omitempty"`
 	CustomBaseURL  string `json:"custom_base_url,omitempty"`
 	CustomAPIKey   string `json:"custom_api_key,omitempty"`
 	AgyModel       string `json:"agy_model,omitempty"`
 	AgyMode        string `json:"agy_mode,omitempty"`
+	AgyEffort      string `json:"agy_effort,omitempty"`
 	AgyVoice       string `json:"agy_voice,omitempty"`
 }
 
@@ -76,8 +82,21 @@ var (
 var (
 	ocCacheMu    sync.Mutex
 	ocCachedAt   time.Time
+	ocLastProbe  time.Time
+	ocProbing    bool
 	ocCachedMods []string
 )
+
+func normalizeEffort(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "low":
+		return "low"
+	case "high":
+		return "high"
+	default:
+		return "medium"
+	}
+}
 
 func (r *Registry) openCodeConfigPath() string {
 	return filepath.Join(r.homeDir, ".config", "opencode", "opencode.json")
@@ -115,9 +134,11 @@ func (r *Registry) loadPrefs() agentPrefs {
 	if p.OpenCodeMode != "plan" {
 		p.OpenCodeMode = "build"
 	}
+	p.OpenCodeEffort = normalizeEffort(p.OpenCodeEffort)
 	if p.AgyMode != "accept-edits" && p.AgyMode != "plan" {
 		p.AgyMode = "auto"
 	}
+	p.AgyEffort = normalizeEffort(p.AgyEffort)
 	if strings.TrimSpace(p.AgyVoice) == "" {
 		p.AgyVoice = "Fola"
 	}
@@ -168,25 +189,33 @@ func (r *Registry) SelectedOpenCodeMode() string {
 	return r.loadPrefs().OpenCodeMode
 }
 
+func (r *Registry) SelectedOpenCodeEffort() string {
+	return r.loadPrefs().OpenCodeEffort
+}
+
 func (r *Registry) SelectedOpenCodeEnv() []string {
 	p := r.loadPrefs()
+	env := []string{
+		"OPENCODE_EFFORT=" + normalizeEffort(p.OpenCodeEffort),
+		"QUICKCODE_MODEL_EFFORT=" + normalizeEffort(p.OpenCodeEffort),
+	}
 	k := strings.TrimSpace(p.CustomAPIKey)
 	if k == "" {
-		return nil
+		return env
 	}
 	switch normalizeProvider(p.CustomProvider) {
 	case "openai":
-		return []string{"OPENAI_API_KEY=" + k}
+		return append(env, "OPENAI_API_KEY="+k)
 	case "anthropic":
-		return []string{"ANTHROPIC_API_KEY=" + k}
+		return append(env, "ANTHROPIC_API_KEY="+k)
 	case "google":
-		return []string{"GEMINI_API_KEY=" + k, "GOOGLE_GENERATIVE_AI_API_KEY=" + k}
+		return append(env, "GEMINI_API_KEY="+k, "GOOGLE_GENERATIVE_AI_API_KEY="+k)
 	case "deepseek":
-		return []string{"DEEPSEEK_API_KEY=" + k}
+		return append(env, "DEEPSEEK_API_KEY="+k)
 	case "custom":
-		return []string{"OPENAI_API_KEY=" + k}
+		return append(env, "OPENAI_API_KEY="+k)
 	default:
-		return []string{"OPENROUTER_API_KEY=" + k}
+		return append(env, "OPENROUTER_API_KEY="+k)
 	}
 }
 
@@ -195,6 +224,7 @@ func (r *Registry) GetAgyStatus() AgyStatus {
 	return AgyStatus{
 		Model:           strings.TrimSpace(p.AgyModel),
 		Mode:            p.AgyMode,
+		Effort:          p.AgyEffort,
 		VoiceName:       p.AgyVoice,
 		AvailableModels: append([]string(nil), DefaultAgyModels...),
 		AvailableModes:  append([]string(nil), DefaultAgyModes...),
@@ -202,7 +232,7 @@ func (r *Registry) GetAgyStatus() AgyStatus {
 	}
 }
 
-func (r *Registry) ConfigureAgy(model, mode, voiceName string) (AgyStatus, error) {
+func (r *Registry) ConfigureAgy(model, mode, voiceName, effort string) (AgyStatus, error) {
 	p := r.loadPrefs()
 	if mode != "" {
 		switch strings.ToLower(strings.TrimSpace(mode)) {
@@ -210,8 +240,11 @@ func (r *Registry) ConfigureAgy(model, mode, voiceName string) (AgyStatus, error
 			p.AgyMode = strings.ToLower(strings.TrimSpace(mode))
 		}
 	}
+	if strings.TrimSpace(effort) != "" {
+		p.AgyEffort = normalizeEffort(effort)
+	}
 	// model may intentionally be cleared back to "" (auto default)
-	if mode != "" || model != "" || voiceName == "" {
+	if mode != "" || model != "" || (voiceName == "" && effort == "") {
 		p.AgyModel = strings.TrimSpace(model)
 	}
 	if strings.TrimSpace(voiceName) != "" {
@@ -268,6 +301,7 @@ func (r *Registry) GetOpenCodeStatus() OpenCodeStatus {
 		BinaryPath:     bin,
 		ActiveModel:    activeModel,
 		Mode:           prefs.OpenCodeMode,
+		Effort:         prefs.OpenCodeEffort,
 		NoKeyReady:     bin != "",
 		McpConfigured:  mcpOK,
 		OllamaURL:      ollamaURL,
@@ -295,6 +329,9 @@ func (r *Registry) ConfigureOpenCode(params OpenCodeConfigParams) (OpenCodeStatu
 
 	if m := strings.ToLower(strings.TrimSpace(params.Mode)); m == "build" || m == "plan" {
 		prefs.OpenCodeMode = m
+	}
+	if strings.TrimSpace(params.Effort) != "" {
+		prefs.OpenCodeEffort = normalizeEffort(params.Effort)
 	}
 	if params.ClearCustomKey {
 		prefs.CustomAPIKey = ""
@@ -405,21 +442,53 @@ func (r *Registry) discoverOpenCodeModels(bin string, ollamaModels []string) []s
 
 	if bin != "" {
 		ocCacheMu.Lock()
-		fresh := time.Since(ocCachedAt) < 10*time.Minute && len(ocCachedMods) > 0
+		fresh := !ocLastProbe.IsZero() && time.Since(ocLastProbe) < 10*time.Minute
+		busy := ocProbing
 		cached := append([]string(nil), ocCachedMods...)
+		if !fresh && !busy {
+			ocProbing = true
+			ocLastProbe = time.Now()
+		}
 		ocCacheMu.Unlock()
-		if !fresh {
+		if !fresh && !busy {
 			go func(b, home string) {
+				defer func() {
+					ocCacheMu.Lock()
+					ocProbing = false
+					ocCacheMu.Unlock()
+				}()
 				ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 				defer cancel()
-				cmd := exec.CommandContext(ctx, b, "models")
+				cmd := exec.Command(b, "models")
 				cmd.Env = BuildRuntimeEnv(home)
-				out, err := cmd.Output()
-				if err != nil {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				var outBuf strings.Builder
+				cmd.Stdout = &outBuf
+				if err := cmd.Start(); err != nil {
 					return
 				}
+				done := make(chan error, 1)
+				go func() {
+					done <- cmd.Wait()
+				}()
+				select {
+				case <-ctx.Done():
+					if cmd.Process != nil {
+						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+					}
+					<-done
+					return
+				case err := <-done:
+					if cmd.Process != nil {
+						// Kill any orphaned child daemon (e.g. opencode serve --service) in its pgid.
+						_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+					}
+					if err != nil {
+						return
+					}
+				}
 				var freeList []string
-				for _, line := range strings.Split(string(out), "\n") {
+				for _, line := range strings.Split(outBuf.String(), "\n") {
 					line = strings.TrimSpace(line)
 					if strings.HasPrefix(line, "opencode/") && (strings.HasSuffix(line, "-free") || line == "opencode/big-pickle") {
 						freeList = append(freeList, line)

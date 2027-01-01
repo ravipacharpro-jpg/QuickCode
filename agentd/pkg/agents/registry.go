@@ -437,6 +437,9 @@ func NewDefaultRegistry(homeDir, agyBin, openCodeBin, claudeBin, codexBin, dshBi
 		if st.Model != "" {
 			args = append(args, "--model", st.Model)
 		}
+		if st.Effort != "" {
+			args = append(args, "--effort", st.Effort)
+		}
 		return args
 	}})
 	_ = r.Register(KindOpenCode, &CLIRunner{

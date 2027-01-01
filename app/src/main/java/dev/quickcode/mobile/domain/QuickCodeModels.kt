@@ -112,6 +112,7 @@ data class OpenCodeUiState(
     val noKeyReady: Boolean = false,
     val activeModel: String = "opencode/big-pickle",
     val mode: String = "build",
+    val effort: String = "medium",
     val mcpConfigured: Boolean = false,
     val ollamaUrl: String = "http://127.0.0.1:11434",
     val ollamaModels: List<String> = emptyList(),
@@ -130,6 +131,7 @@ data class OpenCodeUiState(
 data class AgyConfigUiState(
     val model: String = "",
     val mode: String = "auto",
+    val effort: String = "medium",
     val voiceName: String = "Fola",
     val availableModels: List<String> = listOf("", "gemini-2.5-pro", "gemini-2.5-flash"),
     val availableModes: List<String> = listOf("auto", "accept-edits", "plan"),
@@ -247,12 +249,18 @@ sealed interface QuickCodeIntent {
         val model: String,
         val ollamaUrl: String = "",
         val mode: String = "",
+        val effort: String = "",
         val customProvider: String = "",
         val customBaseUrl: String = "",
         val customApiKey: String = "",
         val clearCustomKey: Boolean = false,
     ) : QuickCodeIntent
-    data class ConfigureAgy(val model: String = "", val mode: String = "", val voiceName: String = "") : QuickCodeIntent
+    data class ConfigureAgy(
+        val model: String = "",
+        val mode: String = "",
+        val voiceName: String = "",
+        val effort: String = "",
+    ) : QuickCodeIntent
     data object StartGoogleLogin : QuickCodeIntent
     data object ReopenGoogleLoginUrl : QuickCodeIntent
     data class SubmitGoogleAuthInput(val input: String) : QuickCodeIntent

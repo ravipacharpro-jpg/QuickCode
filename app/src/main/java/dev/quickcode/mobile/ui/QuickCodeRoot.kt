@@ -53,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import dev.quickcode.mobile.data.gateway.QuickCodeGateway
 import dev.quickcode.mobile.domain.BootstrapPhase
+import dev.quickcode.mobile.domain.ChatTextSize
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.RuntimeStatusUi
@@ -233,6 +235,43 @@ internal fun QuickCodeRoot(
                             }
                         }
                     }
+
+                    HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.65f), thickness = 0.5.dp)
+
+                    // Drawer Display Settings (kept out of inline Agent Switcher sheet)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Chat Text Size", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.InkMuted, modifier = Modifier.padding(horizontal = 4.dp))
+                        Surface(
+                            color = QuickCodeColors.Void,
+                            border = QuickCodeCardDefaults.Border,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ChatTextSize.entries.forEach { sz ->
+                                    val selected = state.chatTextSize == sz
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(if (selected) QuickCodeColors.AccentDim else Color.Transparent)
+                                            .clickable { gateway.dispatch(QuickCodeIntent.SetChatTextSize(sz)) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = sz.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -311,59 +350,6 @@ internal fun QuickCodeRoot(
                         }
                     }
                     HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.45f), thickness = 0.5.dp)
-                }
-            },
-            bottomBar = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(QuickCodeColors.Obsidian)
-                        .navigationBarsPadding(),
-                ) {
-                    HorizontalDivider(color = QuickCodeColors.SurfaceBorder.copy(alpha = 0.45f), thickness = 0.5.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        QuickCodeTab.entries.forEach { tab ->
-                            val selected = state.tab == tab
-                            val icon = when (tab) {
-                                QuickCodeTab.VOICE -> Icons.Rounded.ChatBubbleOutline
-                                QuickCodeTab.PHONE -> Icons.Rounded.Smartphone
-                                QuickCodeTab.STUDIO -> Icons.Rounded.FolderOpen
-                                QuickCodeTab.AGENTS -> Icons.Rounded.AutoAwesome
-                            }
-                            val tint = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) { gateway.dispatch(QuickCodeIntent.SelectTab(tab)) }
-                                    .padding(vertical = 5.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = tab.label,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = tint,
-                                )
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = tint,
-                                )
-                            }
-                        }
-                    }
                 }
             },
         ) { padding ->

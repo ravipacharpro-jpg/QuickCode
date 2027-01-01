@@ -617,54 +617,127 @@ internal fun HubScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Subtle AntiGem Mode / Quick Chips Row
+            // Sleek Mode + Model Effort + Scrollable Active-Agent Models Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val activeMode = if (state.selectedAgent == AgentKind.OPENCODE) state.openCode.mode.replaceFirstChar { it.uppercase() } else state.agyConfig.mode
-                Surface(
-                    color = QuickCodeColors.SurfaceCard,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.clickable {
-                        if (state.selectedAgent == AgentKind.OPENCODE) {
-                            val next = if (state.openCode.mode == "build") "plan" else "build"
+                if (state.selectedAgent == AgentKind.OPENCODE) {
+                    val isPlan = state.openCode.mode == "plan"
+                    Surface(
+                        color = if (isPlan) QuickCodeColors.AccentDim else QuickCodeColors.SurfaceCard,
+                        border = BorderStroke(0.75.dp, if (isPlan) QuickCodeColors.Accent else QuickCodeColors.SurfaceBorder),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable {
+                            val next = if (isPlan) "build" else "plan"
                             dispatch(QuickCodeIntent.ConfigureOpenCode(model = state.openCode.activeModel, mode = next))
-                        } else {
-                            showControlSheet = true
+                        },
+                    ) {
+                        Text(
+                            text = if (isPlan) "Plan" else "Build",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isPlan) QuickCodeColors.Accent else QuickCodeColors.InkPrimary,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        )
+                    }
+                } else if (state.selectedAgent == AgentKind.ANTIGRAVITY) {
+                    val agyMode = state.agyConfig.mode
+                    Surface(
+                        color = QuickCodeColors.SurfaceCard,
+                        border = QuickCodeCardDefaults.Border,
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable {
+                            val modes = state.agyConfig.availableModes.ifEmpty { listOf("auto", "accept-edits", "plan") }
+                            val idx = modes.indexOf(agyMode)
+                            val next = modes[(idx + 1) % modes.size]
+                            dispatch(QuickCodeIntent.ConfigureAgy(state.agyConfig.model, next, state.agyConfig.voiceName, state.agyConfig.effort))
+                        },
+                    ) {
+                        Text(
+                            text = agyMode,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = QuickCodeColors.InkPrimary,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
+                // Active model efficiency / reasoning effort toggle (Low / Med / High)
+                if (state.selectedAgent == AgentKind.OPENCODE || state.selectedAgent == AgentKind.ANTIGRAVITY) {
+                    val curEffort = if (state.selectedAgent == AgentKind.OPENCODE) state.openCode.effort else state.agyConfig.effort
+                    val effortLabel = when (curEffort) {
+                        "low" -> "Low"
+                        "high" -> "High"
+                        else -> "Med"
+                    }
+                    val nextEffort = when (curEffort) {
+                        "low" -> "medium"
+                        "medium" -> "high"
+                        else -> "low"
+                    }
+                    Surface(
+                        color = if (curEffort == "high") QuickCodeColors.Violet.copy(alpha = 0.16f) else QuickCodeColors.SurfaceCard,
+                        border = BorderStroke(0.75.dp, if (curEffort == "high") QuickCodeColors.Violet else QuickCodeColors.SurfaceBorder),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.clickable {
+                            if (state.selectedAgent == AgentKind.OPENCODE) {
+                                dispatch(QuickCodeIntent.ConfigureOpenCode(model = state.openCode.activeModel, mode = state.openCode.mode, effort = nextEffort))
+                            } else {
+                                dispatch(QuickCodeIntent.ConfigureAgy(state.agyConfig.model, state.agyConfig.mode, state.agyConfig.voiceName, nextEffort))
+                            }
+                        },
+                    ) {
+                        Text(
+                            text = "Effort · $effortLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (curEffort == "high") QuickCodeColors.Violet else QuickCodeColors.InkMuted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+
+                // Horizontally scrollable models for whichever agent is currently active
+                if (state.selectedAgent == AgentKind.OPENCODE) {
+                    state.openCode.models.take(10).forEach { m ->
+                        val active = state.openCode.activeModel == m
+                        Surface(
+                            color = if (active) QuickCodeColors.AccentDim else QuickCodeColors.SurfaceCard,
+                            border = BorderStroke(0.75.dp, if (active) QuickCodeColors.Accent else QuickCodeColors.SurfaceBorder),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.clickable {
+                                dispatch(QuickCodeIntent.ConfigureOpenCode(model = m, mode = state.openCode.mode))
+                            },
+                        ) {
+                            Text(
+                                text = shortModelName(m),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
                         }
-                    },
-                ) {
-                    Text(
-                        text = activeMode,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = QuickCodeColors.InkPrimary,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                    )
-                }
-                Surface(
-                    color = QuickCodeColors.SurfaceCard,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.clickable { promptText = if (promptText.endsWith("@")) promptText else "$promptText@" },
-                ) {
-                    Text("@File", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                }
-                Surface(
-                    color = QuickCodeColors.SurfaceCard,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.clickable { promptText = "/" },
-                ) {
-                    Text("/Cmd", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                }
-                Surface(
-                    color = QuickCodeColors.SurfaceCard,
-                    shape = RoundedCornerShape(999.dp),
-                    modifier = Modifier.clickable { showHistorySheet = true },
-                ) {
-                    Text("History", style = MaterialTheme.typography.labelSmall, color = QuickCodeColors.InkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                    }
+                } else if (state.selectedAgent == AgentKind.ANTIGRAVITY) {
+                    state.agyConfig.availableModels.forEach { m ->
+                        val active = state.agyConfig.model == m
+                        Surface(
+                            color = if (active) QuickCodeColors.AccentDim else QuickCodeColors.SurfaceCard,
+                            border = BorderStroke(0.75.dp, if (active) QuickCodeColors.Accent else QuickCodeColors.SurfaceBorder),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier.clickable {
+                                dispatch(QuickCodeIntent.ConfigureAgy(m, state.agyConfig.mode, state.agyConfig.voiceName, state.agyConfig.effort))
+                            },
+                        ) {
+                            Text(
+                                text = m.ifBlank { "Auto" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -949,7 +1022,7 @@ internal fun HubScreen(
                     .imePadding(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Assistant, Display & Voice", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
+                Text("Assistant & Voice", style = MaterialTheme.typography.titleMedium, color = QuickCodeColors.InkPrimary)
 
                 // Installed Agents Only
                 val installedAgents = AgentKind.entries.filter { k ->
@@ -974,61 +1047,7 @@ internal fun HubScreen(
                     }
                 }
 
-                // Apple Segmented Chat Text Size Control
-                Text("Chat Text Size", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.InkMuted)
-                Surface(
-                    color = QuickCodeColors.Obsidian,
-                    border = QuickCodeCardDefaults.Border,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        ChatTextSize.entries.forEach { sz ->
-                            val selected = state.chatTextSize == sz
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(30.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (selected) QuickCodeColors.AccentDim else Color.Transparent)
-                                    .clickable { dispatch(QuickCodeIntent.SetChatTextSize(sz)) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = sz.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) QuickCodeColors.Accent else QuickCodeColors.InkMuted,
-                                )
-                            }
-                        }
-                    }
-                }
-
                 if (state.selectedAgent == AgentKind.OPENCODE && openCodeInstalled) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("OpenCode Mode", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.InkMuted)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("build" to "Build", "plan" to "Plan").forEach { (id, label) ->
-                                FilterChip(
-                                    selected = state.openCode.mode == id,
-                                    onClick = { dispatch(QuickCodeIntent.ConfigureOpenCode(model = state.openCode.activeModel, mode = id)) },
-                                    label = { Text(label, maxLines = 1) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = QuickCodeColors.AccentDim,
-                                        selectedLabelColor = QuickCodeColors.Accent,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-
                     Text("Models", style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.InkMuted)
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
