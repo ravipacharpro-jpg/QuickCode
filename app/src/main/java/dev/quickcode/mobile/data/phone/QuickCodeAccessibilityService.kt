@@ -100,12 +100,9 @@ class QuickCodeAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        val rootPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
-        val insideSelf = _state.value.inSelfApp || rootPkg == packageName
         _state.update {
             it.copy(
                 connected = true,
-                inSelfApp = insideSelf,
                 overlayVisible = overlayEnabledPref,
                 lastProof = "Accessibility connected",
             )
@@ -113,12 +110,18 @@ class QuickCodeAccessibilityService : AccessibilityService() {
         mainHandler.post {
             if (overlayHost == null) {
                 overlayHost = QuickCodeOverlayHost(this).also { host ->
-                    host.setForegroundSuppressed(insideSelf)
+                    host.setForegroundSuppressed(_state.value.inSelfApp)
                     if (overlayEnabledPref) host.showOrb()
                 }
             }
         }
-        refreshTreeInternal()
+        serviceScope.launch {
+            val rootPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+            val insideSelf = _state.value.inSelfApp || rootPkg == packageName
+            _state.update { it.copy(inSelfApp = insideSelf) }
+            mainHandler.post { overlayHost?.setForegroundSuppressed(insideSelf) }
+            refreshTreeInternal()
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {

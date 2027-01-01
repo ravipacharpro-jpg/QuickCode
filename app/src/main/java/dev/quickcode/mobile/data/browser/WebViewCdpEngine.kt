@@ -53,12 +53,18 @@ internal class WebViewCdpEngine {
 
     @Volatile private var attachedWebView: WebView? = null
 
-    init {
-        runCatching { WebView.setWebContentsDebuggingEnabled(true) }
+    @Volatile private var debuggingEnabled = false
+
+    private fun ensureDebuggingEnabled() {
+        if (!debuggingEnabled) {
+            debuggingEnabled = true
+            runCatching { WebView.setWebContentsDebuggingEnabled(true) }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun configureAndAttach(webView: WebView) {
+        ensureDebuggingEnabled()
         if (attachedWebView === webView) return
         webView.settings.apply {
             javaScriptEnabled = true

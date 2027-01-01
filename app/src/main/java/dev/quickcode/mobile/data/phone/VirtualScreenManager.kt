@@ -93,6 +93,7 @@ internal class VirtualScreenManager(context: Context) {
                 val latch = CountDownLatch(1)
                 mainHandler.post {
                     runCatching {
+                        WebView.setWebContentsDebuggingEnabled(true)
                         val pres = VScreenPresentation(appContext.createDisplayContext(vd.display), vd.display)
                         val wv = WebView(pres.context).apply {
                             settings.javaScriptEnabled = true
