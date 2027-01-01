@@ -20,6 +20,9 @@ import dev.quickcode.mobile.domain.ChatThreadUi
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
 import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.StudioSection
+import dev.quickcode.mobile.ui.screens.MarkdownSpanKind
+import dev.quickcode.mobile.ui.screens.parseRichMarkdownBlock
+import dev.quickcode.mobile.ui.screens.resolveWorkspaceRelPath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -243,5 +246,24 @@ class QuickCodeModelsTest {
         assertTrue(snap.pty.running)
         assertTrue(snap.channels.telegramConfigured)
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun parseRichMarkdownExtractsClickableFileLinksAndCleansFormatting() {
+        val sample = "Created [todo.py](file:///root/workspace/agy_todo/todo.py) and `test_todo.py`.\n- **Status**: *OK* · [Docs](https://example.com)"
+        val parsed = parseRichMarkdownBlock(sample)
+        assertEquals(2, parsed.links.size)
+        assertEquals("todo.py", parsed.links[0].label)
+        assertTrue(parsed.links[0].isFile)
+        assertEquals("agy_todo/todo.py", resolveWorkspaceRelPath(parsed.links[0].target))
+        assertEquals("Docs", parsed.links[1].label)
+        assertEquals(false, parsed.links[1].isFile)
+        val renderedText = parsed.spans.joinToString("") { it.text }
+        assertTrue(!renderedText.contains("[todo.py]("))
+        assertTrue(!renderedText.contains("**"))
+        assertTrue(renderedText.contains("• "))
+        assertTrue(parsed.spans.any { it.kind == MarkdownSpanKind.FILE_LINK && it.text == "todo.py" })
+        assertTrue(parsed.spans.any { it.kind == MarkdownSpanKind.CODE && it.text == "test_todo.py" })
+        assertTrue(parsed.spans.any { it.kind == MarkdownSpanKind.ITALIC && it.text == "OK" })
     }
 }

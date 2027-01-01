@@ -418,7 +418,7 @@ internal class QuickCodeOverlayHost(private val context: Context) {
                 ).apply { bottomMargin = dp(6) }
             }
             val tv = TextView(context).apply {
-                this.text = text.take(260)
+                this.text = formatOverlayPreviewText(text).take(260)
                 textSize = 12.5f
                 setTextColor(Color.parseColor(if (isUser) "#F8FAFC" else "#CBD5E1"))
                 setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -587,6 +587,13 @@ internal class QuickCodeOverlayHost(private val context: Context) {
     }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+
+    private fun formatOverlayPreviewText(raw: String): String =
+        raw.replace(Regex("""\[([^\]\n]+)\]\(([^)\s]+)\)"""), "$1")
+            .replace("```", "")
+            .replace("**", "")
+            .replace("`", "")
+            .trim()
 
     private companion object {
         const val TAG = "QuickCodeOverlay"

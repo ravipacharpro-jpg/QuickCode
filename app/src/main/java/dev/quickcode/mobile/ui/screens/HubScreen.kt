@@ -19,10 +19,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
@@ -79,8 +82,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,16 +94,25 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import dev.quickcode.mobile.domain.AgentKind
 import dev.quickcode.mobile.domain.AttachmentKind
 import dev.quickcode.mobile.domain.AudioOutputRoute
@@ -108,6 +122,7 @@ import dev.quickcode.mobile.domain.ChatRole
 import dev.quickcode.mobile.domain.ChatTextSize
 import dev.quickcode.mobile.domain.QuickCodeIntent
 import dev.quickcode.mobile.domain.QuickCodeSnapshot
+import dev.quickcode.mobile.domain.QuickCodeTab
 import dev.quickcode.mobile.domain.VoicePhase
 import dev.quickcode.mobile.ui.theme.QuickCodeCardDefaults
 import dev.quickcode.mobile.ui.theme.QuickCodeColors
@@ -123,12 +138,19 @@ internal fun HubScreen(
     onRequestPermissions: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val density = LocalDensity.current
     val listState = rememberLazyListState()
+    val listScope = rememberCoroutineScope()
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
     var promptText by remember { mutableStateOf("") }
     var oauthCodeInput by remember { mutableStateOf("") }
     var showControlSheet by remember { mutableStateOf(false) }
     var showAttachSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
+    var prevImeVisible by remember { mutableStateOf(false) }
+    var prevListHeightPx by remember { mutableIntStateOf(0) }
+    var forceScrollTick by remember { mutableIntStateOf(0) }
 
     val hub = state.agyHub
     val agyCat = state.catalog.firstOrNull { it.kind == AgentKind.ANTIGRAVITY }
@@ -140,6 +162,27 @@ internal fun HubScreen(
     val hasPendingAuth = runtimeReady && agyInstalled && !hub.loggedIn &&
         (hub.loginState == "pending" || hub.loginUrl.isNotBlank() || hub.clipboardRedirectHint.isNotBlank() || hub.loginBusy || hub.loginError.isNotBlank())
 
+    fun handleChatTarget(rawTarget: String) {
+        val target = rawTarget.trim()
+        val relPath = resolveWorkspaceRelPath(target)
+        when {
+            relPath != null -> {
+                dispatch(QuickCodeIntent.OpenWorkspaceFile(relPath))
+                dispatch(QuickCodeIntent.SelectTab(QuickCodeTab.STUDIO))
+            }
+            target.startsWith("http://") || target.startsWith("https://") -> {
+                runCatching { uriHandler.openUri(target) }
+                    .onFailure { dispatch(QuickCodeIntent.ShowUserNotice("Could not open link")) }
+            }
+            target.startsWith("file://") || target.startsWith("/") -> {
+                val displayPath = target.removePrefix("file://")
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("File Path", displayPath))
+                dispatch(QuickCodeIntent.ShowUserNotice("Copied path: $displayPath"))
+            }
+        }
+    }
+
     LaunchedEffect(state.userNotice) {
         if (state.userNotice.isNotBlank()) {
             kotlinx.coroutines.delay(2600)
@@ -147,13 +190,26 @@ internal fun HubScreen(
         }
     }
 
-    LaunchedEffect(state.chatMessages.size, state.activeThreadId) {
+    val lastMsg = state.chatMessages.lastOrNull()
+    val imeVisible = imeBottomPx > 0
+    LaunchedEffect(
+        state.chatMessages.size,
+        state.activeThreadId,
+        lastMsg?.id,
+        lastMsg?.text?.length ?: 0,
+        lastMsg?.status,
+        imeVisible,
+        forceScrollTick,
+    ) {
         val count = state.chatMessages.size
+        val imeJustOpened = imeVisible && !prevImeVisible
+        prevImeVisible = imeVisible
         if (count > 0) {
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (lastVisible >= count - 3 || count <= 3) {
-                runCatching { listState.scrollToItem(count - 1) }
+            val nearBottom = lastVisible >= count - 3 || count <= 3 || imeJustOpened || forceScrollTick > 0
+            if (nearBottom) {
+                runCatching { listState.scrollToItem(count - 1, 100_000) }
             }
         }
     }
@@ -205,7 +261,9 @@ internal fun HubScreen(
                         VoiceOrb(phase = state.voicePhase, enabled = true, onClick = { dispatch(QuickCodeIntent.ToggleVoiceCall) })
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(state.voicePhase.name, style = MaterialTheme.typography.labelMedium, color = QuickCodeColors.Accent)
-                            Text(state.voiceStatusText, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted, maxLines = 2)
+                            if (state.voiceStatusText.isNotBlank() && !state.voiceStatusText.equals(state.voicePhase.name, ignoreCase = true)) {
+                                Text(state.voiceStatusText, style = MaterialTheme.typography.bodySmall, color = QuickCodeColors.InkMuted, maxLines = 2)
+                            }
                         }
                         IconButton(modifier = Modifier.size(36.dp), onClick = { dispatch(QuickCodeIntent.BargeInVoice) }) {
                             Icon(Icons.Rounded.PanTool, contentDescription = "Barge-in", tint = QuickCodeColors.Cyan)
@@ -441,7 +499,19 @@ internal fun HubScreen(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .onSizeChanged { sz ->
+                        val count = state.chatMessages.size
+                        if (prevListHeightPx > 0 && sz.height < prevListHeightPx && count > 0) {
+                            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                            if (lastVisible >= count - 3 || count <= 3) {
+                                listScope.launch {
+                                    runCatching { listState.scrollToItem(count - 1, 100_000) }
+                                }
+                            }
+                        }
+                        prevListHeightPx = sz.height
+                    },
                 contentPadding = PaddingValues(horizontal = QuickCodeSpace.ScreenH, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -463,6 +533,7 @@ internal fun HubScreen(
                         },
                         onCopy = { copyToClipboard("QuickCode", listOf(msg.text, msg.error).filter { it.isNotBlank() }.joinToString("\n")) },
                         onCopyCode = { snippet -> copyToClipboard("QuickCode Snippet", snippet) },
+                        onOpenTarget = ::handleChatTarget,
                         onStop = { msg.linkedTaskId?.let { dispatch(QuickCodeIntent.StopTask(it)) } },
                         onRetry = { dispatch(QuickCodeIntent.RetryChatMessage(msg.id)) },
                         onDelete = { dispatch(QuickCodeIntent.DeleteChatMessage(msg.id)) },
@@ -884,6 +955,7 @@ internal fun HubScreen(
                                     .clickable(enabled = canSend) {
                                         dispatch(QuickCodeIntent.SendVoiceOrAgentPrompt(promptText))
                                         promptText = ""
+                                        forceScrollTick++
                                     },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -1429,6 +1501,7 @@ private fun ChatBubbleItem(
     onFixError: (String) -> Unit,
     onCopy: () -> Unit,
     onCopyCode: (String) -> Unit,
+    onOpenTarget: (String) -> Unit,
     onStop: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
@@ -1594,6 +1667,7 @@ private fun ChatBubbleItem(
                 textSize = textSize,
                 baseColor = QuickCodeColors.InkPrimary,
                 onCopyCode = onCopyCode,
+                onOpenTarget = onOpenTarget,
             )
         }
 
@@ -1641,6 +1715,7 @@ private fun FormattedChatText(
     textSize: ChatTextSize,
     baseColor: Color,
     onCopyCode: (String) -> Unit,
+    onOpenTarget: (String) -> Unit,
 ) {
     val segments = remember(raw) {
         val out = mutableListOf<Triple<Boolean, String, String>>()
@@ -1741,51 +1816,51 @@ private fun FormattedChatText(
                     }
                 }
             } else {
-                val displayChunk = remember(chunk) {
-                    chunk.lines()
-                        .filterNot { line ->
-                            val t = line.trim()
-                            t.startsWith("|") && t.all { it == '|' || it == '-' || it == ':' || it == ' ' }
-                        }
-                        .joinToString("\n") { line ->
-                            val trimmed = line.trimStart()
-                            when {
-                                trimmed.startsWith("### ") -> "**${trimmed.removePrefix("### ").trim()}**"
-                                trimmed.startsWith("## ") -> "**${trimmed.removePrefix("## ").trim()}**"
-                                trimmed.startsWith("# ") -> "**${trimmed.removePrefix("# ").trim()}**"
-                                else -> line
-                            }
-                        }
-                }
-                val annotated = remember(displayChunk) {
+                val parsed = remember(chunk) { parseRichMarkdownBlock(chunk) }
+                val annotated = remember(parsed) {
                     buildAnnotatedString {
-                        val inlineParts = displayChunk.split("`")
-                        inlineParts.forEachIndexed { i, part ->
-                            if (i % 2 == 1 && i < inlineParts.lastIndex) {
-                                withStyle(
+                        parsed.spans.forEach { span ->
+                            when (span.kind) {
+                                MarkdownSpanKind.PLAIN -> append(span.text)
+                                MarkdownSpanKind.BOLD -> withStyle(
+                                    SpanStyle(fontWeight = FontWeight.SemiBold, color = QuickCodeColors.InkPrimary),
+                                ) { append(span.text) }
+                                MarkdownSpanKind.ITALIC -> withStyle(
+                                    SpanStyle(fontStyle = FontStyle.Italic, color = QuickCodeColors.InkPrimary),
+                                ) { append(span.text) }
+                                MarkdownSpanKind.CODE -> withStyle(
                                     SpanStyle(
                                         fontFamily = FontFamily.Monospace,
                                         color = QuickCodeColors.Cyan,
                                         background = QuickCodeColors.SurfaceElevated,
                                     ),
-                                ) {
-                                    append(" $part ")
+                                ) { append(" ${span.text} ") }
+                                MarkdownSpanKind.FILE_LINK -> {
+                                    val style = SpanStyle(
+                                        color = QuickCodeColors.Cyan,
+                                        fontWeight = FontWeight.Medium,
+                                        background = QuickCodeColors.SurfaceElevated,
+                                        textDecoration = TextDecoration.Underline,
+                                    )
+                                    withLink(
+                                        LinkAnnotation.Clickable(
+                                            tag = span.target,
+                                            styles = TextLinkStyles(style = style),
+                                        ) { onOpenTarget(span.target) },
+                                    ) { append(" ${span.text} ") }
                                 }
-                            } else {
-                                val boldParts = part.split("**")
-                                boldParts.forEachIndexed { b, bp ->
-                                    if (b % 2 == 1 && b < boldParts.lastIndex) {
-                                        withStyle(
-                                            SpanStyle(
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = QuickCodeColors.InkPrimary,
-                                            ),
-                                        ) {
-                                            append(bp)
-                                        }
-                                    } else {
-                                        append(bp)
-                                    }
+                                MarkdownSpanKind.WEB_LINK -> {
+                                    val style = SpanStyle(
+                                        color = QuickCodeColors.Accent,
+                                        fontWeight = FontWeight.Medium,
+                                        textDecoration = TextDecoration.Underline,
+                                    )
+                                    withLink(
+                                        LinkAnnotation.Clickable(
+                                            tag = span.target,
+                                            styles = TextLinkStyles(style = style),
+                                        ) { onOpenTarget(span.target) },
+                                    ) { append(span.text) }
                                 }
                             }
                         }
@@ -1799,9 +1874,161 @@ private fun FormattedChatText(
                     ),
                     color = baseColor,
                 )
+                if (parsed.links.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        parsed.links.forEach { link ->
+                            Surface(
+                                color = QuickCodeColors.SurfaceElevated,
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (link.isFile) QuickCodeColors.Cyan.copy(alpha = 0.45f) else QuickCodeColors.Accent.copy(alpha = 0.45f),
+                                ),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier.clickable { onOpenTarget(link.target) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (link.isFile) Icons.Rounded.Description else Icons.Rounded.OpenInBrowser,
+                                        contentDescription = null,
+                                        tint = if (link.isFile) QuickCodeColors.Cyan else QuickCodeColors.Accent,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = link.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = QuickCodeColors.InkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 180.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+internal enum class MarkdownSpanKind { PLAIN, BOLD, ITALIC, CODE, FILE_LINK, WEB_LINK }
+
+internal data class MarkdownSpan(
+    val text: String,
+    val kind: MarkdownSpanKind,
+    val target: String = "",
+)
+
+internal data class ParsedLinkChip(
+    val label: String,
+    val target: String,
+    val isFile: Boolean,
+)
+
+internal data class ParsedRichBlock(
+    val spans: List<MarkdownSpan>,
+    val links: List<ParsedLinkChip>,
+)
+
+internal fun resolveWorkspaceRelPath(rawTarget: String): String? {
+    val clean = rawTarget.trim().removePrefix("file://").substringBefore("#").substringBefore("?")
+    val wsMarker = "/root/workspace/"
+    val androidWsMarker = "/files/runtime/workspace/"
+    return when {
+        clean.startsWith(wsMarker) -> clean.removePrefix(wsMarker).trimStart('/').takeIf { it.isNotEmpty() }
+        clean.contains(androidWsMarker) -> clean.substringAfter(androidWsMarker).trimStart('/').takeIf { it.isNotEmpty() }
+        else -> null
+    }
+}
+
+private val mdTokenRegex = Regex(
+    """\[([^\]\n]+)\]\(((?:file://|https?://|/root/)[^\s)]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(?<!\*)\*([^*\n]+)\*(?!\*)|(https?://[^\s<>)\]]+)""",
+)
+
+internal fun parseRichMarkdownBlock(chunk: String): ParsedRichBlock {
+    val normalized = chunk.lines()
+        .filterNot { line ->
+            val t = line.trim()
+            t.startsWith("|") && t.all { it == '|' || it == '-' || it == ':' || it == ' ' }
+        }
+        .joinToString("\n") { line ->
+            val trimmed = line.trimStart()
+            val indent = line.take(line.length - trimmed.length)
+            when {
+                trimmed.startsWith("#### ") -> "**${trimmed.removePrefix("#### ").trim()}**"
+                trimmed.startsWith("### ") -> "**${trimmed.removePrefix("### ").trim()}**"
+                trimmed.startsWith("## ") -> "**${trimmed.removePrefix("## ").trim()}**"
+                trimmed.startsWith("# ") -> "**${trimmed.removePrefix("# ").trim()}**"
+                trimmed.startsWith("- ") -> "$indent• ${trimmed.removePrefix("- ")}"
+                trimmed.startsWith("* ") -> "$indent• ${trimmed.removePrefix("* ")}"
+                trimmed.startsWith("|") && trimmed.endsWith("|") ->
+                    trimmed.trim('|').split('|').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("  ·  ")
+                else -> line
+            }
+        }
+
+    val spans = mutableListOf<MarkdownSpan>()
+    val links = mutableListOf<ParsedLinkChip>()
+    val seenTargets = HashSet<String>()
+    var cursor = 0
+
+    for (m in mdTokenRegex.findAll(normalized)) {
+        if (m.range.first > cursor) {
+            spans += MarkdownSpan(normalized.substring(cursor, m.range.first), MarkdownSpanKind.PLAIN)
+        }
+        val linkLabel = m.groupValues[1]
+        val linkTarget = m.groupValues[2]
+        val codeText = m.groupValues[3]
+        val boldText = m.groupValues[4]
+        val italicText = m.groupValues[5]
+        val bareUrl = m.groupValues[6]
+
+        when {
+            linkLabel.isNotEmpty() && linkTarget.isNotEmpty() -> {
+                val isFile = linkTarget.startsWith("file://") || linkTarget.startsWith("/")
+                val cleanLabel = linkLabel.trim().trim('`')
+                spans += MarkdownSpan(
+                    text = cleanLabel,
+                    kind = if (isFile) MarkdownSpanKind.FILE_LINK else MarkdownSpanKind.WEB_LINK,
+                    target = linkTarget,
+                )
+                if (seenTargets.add(linkTarget)) {
+                    links += ParsedLinkChip(label = cleanLabel, target = linkTarget, isFile = isFile)
+                }
+            }
+            codeText.isNotEmpty() -> {
+                spans += MarkdownSpan(codeText, MarkdownSpanKind.CODE)
+            }
+            boldText.isNotEmpty() -> {
+                spans += MarkdownSpan(boldText, MarkdownSpanKind.BOLD)
+            }
+            italicText.isNotEmpty() -> {
+                spans += MarkdownSpan(italicText, MarkdownSpanKind.ITALIC)
+            }
+            bareUrl.isNotEmpty() -> {
+                val cleanedUrl = bareUrl.trimEnd('.', ',', ';', ':')
+                spans += MarkdownSpan(cleanedUrl, MarkdownSpanKind.WEB_LINK, target = cleanedUrl)
+                if (seenTargets.add(cleanedUrl)) {
+                    val hostLabel = cleanedUrl.removePrefix("https://").removePrefix("http://").take(28)
+                    links += ParsedLinkChip(label = hostLabel, target = cleanedUrl, isFile = false)
+                }
+            }
+        }
+        cursor = m.range.last + 1
+    }
+    if (cursor < normalized.length) {
+        spans += MarkdownSpan(normalized.substring(cursor), MarkdownSpanKind.PLAIN)
+    }
+    return ParsedRichBlock(spans = spans, links = links)
 }
 
 internal fun shortModelName(raw: String): String {
